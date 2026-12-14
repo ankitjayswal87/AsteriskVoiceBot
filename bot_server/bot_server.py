@@ -362,7 +362,122 @@ def stop_tts(external_media_port):
             except queue.Empty:
                 break
 
+import requests
+import os
+
+DEEPGRAM_API_KEY = os.getenv("DEEPGRAM_API_KEY")
+
+
 def text_to_speech(voice, text_data, external_media_port, stop_event):
+
+    ensure_rtp_worker(external_media_port)
+
+    url = "https://api.deepgram.com/v1/speak"
+
+    params = {
+        "model": "aura-2-thalia-en",
+        "encoding": "mulaw",
+        "sample_rate": 8000,
+        "container": "none"
+    }
+
+    headers = {
+        "Authorization": f"Token {DEEPGRAM_API_KEY}",
+        "Content-Type": "application/json"
+    }
+
+    payload = {"text": text_data}
+
+    buffer = bytearray()
+
+    try:
+        with requests.post(
+            url,
+            params=params,
+            headers=headers,
+            json=payload,
+            stream=True,
+            timeout=(10, 60)
+        ) as response:
+
+            response.raise_for_status()
+
+            for chunk in response.iter_content(chunk_size=4096):
+
+                if stop_event.is_set():
+                    print("STOPPING DEEPGRAM TTS")
+                    break
+
+                if not chunk:
+                    continue
+
+                buffer.extend(chunk)
+
+                while len(buffer) >= 160:
+
+                    if stop_event.is_set():
+                        break
+
+                    ulaw_packet = bytes(buffer[:160])
+                    del buffer[:160]
+
+                    ulaw_queues[external_media_port].put(ulaw_packet)
+
+            # Send the remaining audio, padded with μ-law silence.
+            if buffer and not stop_event.is_set():
+                buffer.extend(b'\xff' * (160 - len(buffer)))
+                ulaw_queues[external_media_port].put(bytes(buffer))
+
+    except requests.RequestException as e:
+        print(f"Deepgram TTS Error: {e}")
+
+# def text_to_speech(voice, text_data, external_media_port, stop_event):
+
+#     ensure_rtp_worker(external_media_port)
+#     url = "https://api.deepgram.com/v1/speak"
+
+#     params = {
+#         "model": "aura-2-thalia-en",              # e.g. aura-2-thalia-en
+#         "encoding": "mulaw",
+#         "sample_rate": 8000,
+#         "container": "none"
+#     }
+
+#     headers = {
+#         "Authorization": f"Token {DEEPGRAM_API_KEY}",
+#         "Content-Type": "application/json"
+#     }
+
+#     payload = {
+#         "text": text_data
+#     }
+
+#     try:
+#         with requests.post(
+#             url,
+#             params=params,
+#             headers=headers,
+#             json=payload,
+#             stream=True,
+#             timeout=(10, 60)
+#         ) as response:
+
+#             response.raise_for_status()
+
+#             for chunk in response.iter_content(chunk_size=160):
+
+#                 if stop_event.is_set():
+#                     print("STOPPING DEEPGRAM TTS")
+#                     break
+
+#                 if chunk:
+#                     # Already 8 kHz μ-law. No conversion required.
+#                     ulaw_queues[external_media_port].put(chunk)
+
+#     except requests.RequestException as e:
+#         print(f"Deepgram TTS Error: {e}")
+
+def text_to_speech_old(voice, text_data, external_media_port, stop_event):
 
     ensure_rtp_worker(external_media_port)
 
