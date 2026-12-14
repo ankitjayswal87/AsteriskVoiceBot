@@ -29,13 +29,7 @@ ulaw_queues = {}
 rtp_workers = {}
 stt_queues = {}      # external_media_port -> asyncio.Queue
 stt_tasks = {}       # external_media_port -> asyncio.Task
-from langchain.agents import create_agent
-from langchain.tools import tool
-from langchain_openai import ChatOpenAI
 
-
-#############################################################################
-#IMPORT FOR LANGCHAIN
 from dotenv import load_dotenv
 load_dotenv()
 
@@ -43,7 +37,6 @@ load_dotenv()
 from langchain.agents import create_agent
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import Tool
-#from langchain.agents import create_agent
 from langgraph.checkpoint.memory import InMemorySaver
 from langchain.agents.middleware import dynamic_prompt, ModelRequest, before_model, after_model, SummarizationMiddleware
 from langgraph.store.memory import InMemoryStore
@@ -119,8 +112,6 @@ agent_pass_booking = create_agent(
     ]
     )
 
-###################################################################################
-
 
 #read config parameters
 HOST = cfg.BOT_SERVER
@@ -139,16 +130,6 @@ current_dir = os.getcwd()
 prompt_path = os.path.join(current_dir, "..", "prompts/")
 
 r = redis.Redis(host=cfg.REDIS_HOST, port=cfg.REDIS_PORT, db=0)
-
-llm = ChatOpenAI(
-    model="gpt-4o-mini",
-    streaming=True,
-)
-
-agent = create_agent(
-    model=llm,
-    system_prompt="You are a helpful voice assistant.",
-)
 
 client_stt = AsyncOpenAI()
 
