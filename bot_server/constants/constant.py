@@ -1,0 +1,15 @@
+SERVER_HOST="printeasy.telephonyhub.in"
+HTTP_SCHEMA="https"
+PRINT_DOCS_PATH="/var/www/html/PrintDocs/"
+MODEL="gpt-4o-mini"
+TRIGGER_MESSAGE_COUNT=10
+KEEP_MESSAGE_COUNT=4
+VECTOR_DB="rag/vector_db/bus_booking_policy"
+MYSQL_DB_HOST="localhost"
+MYSQL_DB_USER="admin"
+MYSQL_DB_PASS="8FRf4T"
+MYSQL_DB="event_booking"
+WHATSAPP_SEND_MESSAGE_API_URL="https://pingly.in/api/v1/messages"
+RAZORPAY_CALLBACK_URL="http://13.126.246.52:5006/agentic_ai/pass_booking"
+ADVANCE_BOOKING_DAYS=3
+MAX_BOOKINGS_PER_SLOT=3

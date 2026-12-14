@@ -19,6 +19,9 @@ import g711
 from openai import AsyncOpenAI
 import redis
 import time
+import uuid
+import json
+import qrcode
 tts_stop_events = {}   # {external_media_port: threading.Event()}
 tts_queues = {}      # {external_media_port: Queue()}
 tts_workers = {}     # {external_media_port: Thread()}
@@ -29,6 +32,95 @@ stt_tasks = {}       # external_media_port -> asyncio.Task
 from langchain.agents import create_agent
 from langchain.tools import tool
 from langchain_openai import ChatOpenAI
+
+
+#############################################################################
+#IMPORT FOR LANGCHAIN
+from dotenv import load_dotenv
+load_dotenv()
+
+#langchain imports
+from langchain.agents import create_agent
+from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.tools import Tool
+#from langchain.agents import create_agent
+from langgraph.checkpoint.memory import InMemorySaver
+from langchain.agents.middleware import dynamic_prompt, ModelRequest, before_model, after_model, SummarizationMiddleware
+from langgraph.store.memory import InMemoryStore
+
+#internal imports
+from constants import constant
+from app_tools import tool
+from prompts import prompt
+from agent_states import agent_state
+from agent_contexts import agent_context
+from hooks import hook
+from whatsapp import send_message
+from db_operations import pass_booking
+from helper_functions import helper
+
+import mysql.connector
+conn = mysql.connector.connect(
+    host=constant.MYSQL_DB_HOST,
+    user=constant.MYSQL_DB_USER,
+    password=constant.MYSQL_DB_PASS,
+    database=constant.MYSQL_DB
+)
+
+def generate_booking_qr(booking_id):
+    qr_data = {"booking_id": booking_id}
+    qr = qrcode.make(json.dumps(qr_data))
+    filename = f"qr_{booking_id}.png"
+    filename_save = f"/var/www/html/QRCodes/qr_{booking_id}.png"
+    qr.save(filename_save)
+    return filename
+
+#get your agent state_schema here
+state_schema = agent_state.CustomState
+
+#get your agent context_schema here
+context_schema = agent_context.Context
+
+#get your system prompt for app
+system_prompt=prompt.system_prompt
+
+#get your dynamic system prompt here
+dynamic_system_prompt = prompt.dynamic_system_prompt
+dynamic_system_prompt_pass_booking = prompt.dynamic_system_prompt_pass_booking
+dynamic_system_prompt_salon_appointment_booking = prompt.dynamic_system_prompt_appointment_booking
+
+#get your hooks here
+log_before_model = hook.log_before_model
+log_after_model = hook.log_after_model
+
+#get your tools for app
+tools_pass_booking = [tool.verify_confirm_pass_ticket,tool.send_payment_link]
+
+store = InMemoryStore()
+
+#create your agent here
+agent_pass_booking = create_agent(
+    model=constant.MODEL,
+    tools=tools_pass_booking,
+    store=store,
+    #system_prompt=system_prompt,
+    checkpointer=InMemorySaver(),
+    #state_schema=state_schema,
+    context_schema=context_schema,
+    middleware=[
+        dynamic_system_prompt_pass_booking,
+        log_before_model,
+        log_after_model,
+        SummarizationMiddleware(
+            model=constant.MODEL,
+            trigger=("messages",constant.TRIGGER_MESSAGE_COUNT),
+            keep=("messages",constant.KEEP_MESSAGE_COUNT)
+        )
+    ]
+    )
+
+###################################################################################
+
 
 #read config parameters
 HOST = cfg.BOT_SERVER
@@ -85,36 +177,18 @@ async def stt_worker(external_media_port):
             }
         )
 
-        #
-        # Ignore session.created
-        #
-        #await conn.recv()
-
         async def receiver():
-
             async for event in conn:
 
                 if event.type == "conversation.item.input_audio_transcription.delta":
                     print("PARTIAL:", event.delta)
-
                 elif event.type == "conversation.item.input_audio_transcription.completed":
-
                     print("FINAL:", event.transcript)
                     #print(type(event.transcript))
                     transcript = event.transcript
                     if isinstance(transcript, bytes):
                         transcript = transcript.decode("utf-8")
 
-
-                    #
-                    # Store in Redis
-                    #
-                    # r.set(
-                    #     f"stt:{external_media_port}",
-                    #     transcript,
-                    #     ex=300
-                    # )
-                    # print("DATA SET IN REDIS---")
                     if transcript:
                         asyncio.create_task(llm_query(transcript, external_media_port))
                     else:
@@ -126,24 +200,15 @@ async def stt_worker(external_media_port):
         recv_task = asyncio.create_task(receiver())
 
         try:
-
             while True:
-
                 audio = await queue.get()
-
                 if audio is None:
                     break
 
-                await conn.input_audio_buffer.append(
-                    audio=base64.b64encode(audio).decode("ascii")
-                )
-
+                await conn.input_audio_buffer.append(audio=base64.b64encode(audio).decode("ascii"))
                 queue.task_done()
-
         finally:
-
             await conn.input_audio_buffer.commit()
-
             recv_task.cancel()
 
 def rtp_worker(external_media_port):
@@ -237,18 +302,20 @@ async def call_agent(query, external_media_port):
     buffer = ""
     now = datetime.now()
     #print("CALL AGENT:", now.strftime("%H:%M:%S"))
+    thread_id = "asdf"
+    user_id = "Prahi"
+    contact_name = "Prahi"
+    phone = "9979272423"
+    account_id = "asdafsdfs"
 
-    async for event in agent.astream_events(
-        {
-            "messages": [
-                {
-                    "role": "user",
-                    "content": query,
-                }
-            ]
-        },
-        version="v2",
-    ):
+    async for event in agent_pass_booking.astream_events(
+    {"messages": [HumanMessage(content=query)]},
+    {
+        "configurable": {"thread_id": thread_id,"user_id": user_id,"user_name": contact_name,"phone": phone,"account_id": account_id}
+    },
+    context=context_schema(user_name=contact_name),
+    version="v2"
+):
 
         if event["event"] == "on_chat_model_stream":
             chunk = event["data"]["chunk"]
@@ -269,58 +336,6 @@ async def call_agent(query, external_media_port):
             (TTS_VOICE, buffer)
         )
 
-#detects language in stt data - allows to control enable/disable language support
-def is_supported_language(text):
-    lang, confidence = langid.classify(text)
-    if lang in LANGUAGE_SUPPORT:
-        return True,lang
-    else:
-        return False,lang
-    #return lang == 'en' or lang == 'hi' or lang == 'gu'
-
-def raw_to_wav_stt(input_file,output_file):
-    command = ["ffmpeg","-f", "mulaw","-ar", "8000","-ac", "1","-i", input_file,output_file]
-
-    try:
-        subprocess.run(command, stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
-        #print("Conversion successful.")
-    except subprocess.CalledProcessError as e:
-        print("Error during conversion:", e)
-
-#performs stt operation
-def speech_to_text(input_file, output_file):
-    stt_data = None
-    try:
-        # Initialize OpenAI client
-        #client = OpenAI(api_key=api_key)
-
-        # STT for the user input
-        with open(output_file, "rb") as audio_file:
-            transcription = client.audio.transcriptions.create(
-                model=STT_MODEL,
-                file=audio_file
-            )
-        stt_data = transcription.text
-
-    except FileNotFoundError as fe:
-        print(f"File not found: {fe}")
-        stt_data = "I am not able to understand properly, please repeat"
-    except Exception as e:
-        print(f"Error during transcription: {e}")
-        stt_data = "can you please speak again, I did not catch it properly"
-
-    finally:
-        # Cleanup files safely
-        for f in [input_file, output_file]:
-            try:
-                if os.path.exists(f):
-                    os.remove(f)
-                    #print(f"Deleted {f}")
-            except Exception as cleanup_err:
-                print(f"Error deleting file {f}: {cleanup_err}")
-
-    return stt_data
-
 def start_tts(voice, text_data, external_media_port):
     event = tts_stop_events.setdefault(
         external_media_port, threading.Event()
@@ -334,14 +349,12 @@ def start_tts(voice, text_data, external_media_port):
     ).start()
     
 def stop_tts(external_media_port):
-
     event = tts_stop_events.get(external_media_port)
 
     if event:
         event.set()
 
     q = tts_queues.get(external_media_port)
-
     if q:
         while not q.empty():
             try:
@@ -351,7 +364,6 @@ def stop_tts(external_media_port):
                 break
 
     rtp_q = ulaw_queues.get(external_media_port)
-
     if rtp_q:
         while not rtp_q.empty():
             try:
@@ -361,28 +373,11 @@ def stop_tts(external_media_port):
                 break
             
     stt_q = stt_queues.get(external_media_port)
-
     if stt_q:
         while not stt_q.empty():
             try:
                 stt_q.get_nowait()
                 stt_q.task_done()
-            except queue.Empty:
-                break
-
-def stop_tts_old(external_media_port):
-    event = tts_stop_events.get(external_media_port)
-
-    if event:
-        event.set()
-
-    q = tts_queues.get(external_media_port)
-
-    if q:
-        while not q.empty():
-            try:
-                q.get_nowait()
-                q.task_done()
             except queue.Empty:
                 break
 
@@ -421,28 +416,6 @@ def text_to_speech(voice, text_data, external_media_port, stop_event):
 
             ulaw_queues[external_media_port].put(ulaw)
 
-def text_to_speech_old(voice, text_data, external_media_port, stop_event):
-    state = None
-    sampler = library.Sampler(24000, 8000)
-    streamer = library.RTPStreamer(sock, "127.0.0.1", external_media_port)
-
-    with client.audio.speech.with_streaming_response.create(
-        model=TTS_MODEL,
-        voice=voice,
-        input=text_data,
-        response_format="pcm"
-    ) as response:
-
-        for chunk in response.iter_bytes(chunk_size=960):
-            # now = datetime.now()
-            # print("TTS RESPONSE:", now.strftime("%H:%M:%S"))
-            if stop_event.is_set():
-                print("STOPPING TTS AS USER INTERRUPTED IT")
-                break
-
-            ulaw, state = sampler.pcm24k_to_ulaw(chunk, state)
-            streamer.send_ulaw(ulaw)
-
 async def llm_query(query,external_media_port):
     await call_agent(query,external_media_port)
 
@@ -458,8 +431,10 @@ async def handle_voice_stream(websocket):
                 caller_number = message['start']['from']
                 did_number = message['start']['to']
                 external_media_port = int(message['start']['external_media_port'])
-                r.set(f"stt:{external_media_port}","",ex=300)
+                
+                #create queue for STT - write audio to the queue
                 stt_queues[external_media_port] = asyncio.Queue()
+                #create STT worker channel wise
                 stt_tasks[external_media_port] = asyncio.create_task(stt_worker(external_media_port))
             elif event=='media':
                 call_id = message['media']['callSid']
@@ -467,33 +442,16 @@ async def handle_voice_stream(websocket):
                 external_media_port = int(message['media']['external_media_port'])
                 decoded_audio = base64.b64decode(payload)
                 if external_media_port in stt_queues:
+                    #write audio on the STT queue for the channel(call)
                     await stt_queues[external_media_port].put(decoded_audio)
-                #print(decoded_audio)
-                # print("LENGTH OF USER AUDIO---")
-                # print(len(decoded_audio))
-                # with open("/tmp/"+call_id+".raw", "ab") as f:
-                #     f.write(decoded_audio)
             elif event=='talk_start':
                 call_id = message['talk_start']['callSid']
                 external_media_port = int(message['talk_start']['external_media_port'])
+                #interrupt handling (when caller starts speaking - stopping Bot reply)
                 stop_tts(external_media_port)
             elif event=='talk_end':
                 call_id = message['talk_end']['callSid']
                 external_media_port = int(message['talk_end']['external_media_port'])
-                
-                # await stt_queues[external_media_port].put(None)
-                # await stt_tasks[external_media_port]
-                # del stt_tasks[external_media_port]
-                # del stt_queues[external_media_port]
-
-                # if stt_data and len(stt_data)>=3:
-                #     # stt_event = {'event':'stt','sequenceNumber': 2,'stt':{'callSid':call_id,'reason':'','language':lang},'streamSid':''}
-                #     # await websocket.send(json.dumps(stt_event))
-                #     now = datetime.now()
-                #     print("LLM QUERY START:", now.strftime("%H:%M:%S"))
-                #     #asyncio.create_task(llm_query(stt_data, external_media_port))
-                # else:
-                #     start_tts(TTS_VOICE, "kindly speak in detail so I can understand, can you please repeat, I can understand English, Hindi and Gujarati languages.", external_media_port)
             elif event=='stop':
                 call_id = message['stop']['callSid']
                 #await websocket.close()
@@ -505,14 +463,6 @@ async def handle_voice_stream(websocket):
                     tts_queues[external_media_port].put(None)
                     
                 print("workers stopped")
-                    
-                # ulaw_queues.pop(external_media_port, None)
-                # rtp_workers.pop(external_media_port, None)
-
-                # tts_queues.pop(external_media_port, None)
-                # tts_workers.pop(external_media_port, None)
-
-                # tts_stop_events.pop(external_media_port, None)
     except websockets.exceptions.ConnectionClosed:
         pass
     except Exception as e:
@@ -528,4 +478,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-
