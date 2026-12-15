@@ -23,6 +23,12 @@ import time
 import uuid
 import json
 import qrcode
+import logging
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(levelname)s - %(name)s - %(message)s"
+)
+logger = logging.getLogger(__name__)
 tts_stop_events = {}   # {external_media_port: threading.Event()}
 tts_queues = {}      # {external_media_port: Queue()}
 tts_workers = {}     # {external_media_port: Thread()}
@@ -167,9 +173,11 @@ async def stt_worker(external_media_port,external_media_ip):
             async for event in conn:
 
                 if event.type == "conversation.item.input_audio_transcription.delta":
-                    print("PARTIAL:", event.delta)
+                    #print("PARTIAL:", event.delta)
+                    logger.info("PARTIAL: %s", event.delta)
                 elif event.type == "conversation.item.input_audio_transcription.completed":
-                    print("FINAL:", event.transcript)
+                    #print("FINAL:", event.transcript)
+                    logger.info("FINAL: %s", event.transcript)
                     #print(type(event.transcript))
                     transcript = event.transcript
                     if isinstance(transcript, bytes):
@@ -181,7 +189,8 @@ async def stt_worker(external_media_port,external_media_ip):
                         start_tts(TTS_VOICE, "kindly speak in detail so I can understand, can you please repeat, I can understand English, Hindi and Gujarati languages.", external_media_port,external_media_ip)
 
                 elif event.type == "error":
-                    print(event)
+                    #print(event)
+                    logger.error("ERROR EVENT: %s", event)
 
         recv_task = asyncio.create_task(receiver())
 
@@ -211,7 +220,8 @@ def rtp_worker(external_media_port,external_media_ip):
         item = q.get()
 
         if item is None:
-            print("STOPPING RTP WORKER")
+            #print("STOPPING RTP WORKER")
+            logger.info("STOPPING RTP WORKER")
             break
 
         streamer.send_ulaw(item)
@@ -225,7 +235,8 @@ def tts_worker(external_media_port,external_media_ip):
         item = q.get()
 
         if item is None:
-            print("STOPPING TTS WORKER")
+            #print("STOPPING TTS WORKER")
+            logger.info("STOPPING TTS WORKER")
             break
 
         voice, text = item
@@ -283,14 +294,9 @@ def ensure_tts_worker(external_media_port,external_media_ip):
         tts_workers[external_media_port] = worker
 
 async def call_agent(query, external_media_port,external_media_ip):
-    #now = datetime.now()
-    #print("ENSURE TTS WORKER:", now.strftime("%H:%M:%S"))
     ensure_tts_worker(external_media_port,external_media_ip)
 
     buffer = ""
-    now = datetime.now()
-    #print("CALL AGENT:", now.strftime("%H:%M:%S"))
-    #print(f"contact_name IN CALL AGENT: {user_details[external_media_port]["contact_name"]}")
     call_id = user_details[external_media_port]["call_id"]
     thread_id = call_id
     caller_number = user_details[external_media_port]["caller_number"]
@@ -315,8 +321,6 @@ async def call_agent(query, external_media_port,external_media_ip):
                 buffer += chunk.content
 
                 if len(buffer) > 70 or buffer.endswith((".", "!", "?")):
-                    # now = datetime.now()
-                    # print("BUFFER---:", now.strftime("%H:%M:%S"))
                     tts_queues[external_media_port].put(
                         (TTS_VOICE, buffer)
                     )
@@ -412,7 +416,8 @@ def text_to_speech(voice, text_data, external_media_port, external_media_ip, sto
                 for chunk in response.iter_content(chunk_size=4096):
 
                     if stop_event.is_set():
-                        print("STOPPING SARVAM TTS")
+                        #print("STOPPING SARVAM TTS")
+                        logger.info("STOPPING SARVAM TTS")
                         break
 
                     if not chunk:
@@ -436,9 +441,11 @@ def text_to_speech(voice, text_data, external_media_port, external_media_ip, sto
                     ulaw_queues[external_media_port].put(bytes(buffer))
 
         except requests.RequestException as e:
-            print(f"Sarvam TTS Error: {e}")
+            #print(f"Sarvam TTS Error: {e}")
+            logger.exception("SARVAM TTS ERROR | error: %s", e)
             if e.response is not None:
-                print(f"Response details: {e.response.text}")
+                #print(f"Response details: {e.response.text}")
+                logger.info("RESPONSE DETAILS | response: %s", e.response.text)
     elif TTS_ENGINE=="deepgram":
         url = "https://api.deepgram.com/v2/speak"
         params = {
@@ -470,7 +477,8 @@ def text_to_speech(voice, text_data, external_media_port, external_media_ip, sto
                 for chunk in response.iter_content(chunk_size=4096):
         
                     if stop_event.is_set():
-                        print("STOPPING DEEPGRAM TTS")
+                        #print("STOPPING DEEPGRAM TTS")
+                        logger.info("STOPPING DEEPGRAM TTS")
                         break
         
                     if not chunk:
@@ -494,7 +502,8 @@ def text_to_speech(voice, text_data, external_media_port, external_media_ip, sto
                         ulaw_queues[external_media_port].put(bytes(buffer))
         
         except requests.RequestException as e:
-            print(f"Deepgram TTS Error: {e}")
+            #print(f"Deepgram TTS Error: {e}")
+            logger.exception("DEEPGRAM TTS ERROR | error: %s", e)
     elif TTS_ENGINE=="openai":
         state = None
         sampler = library.Sampler(24000, 8000)
@@ -509,7 +518,8 @@ def text_to_speech(voice, text_data, external_media_port, external_media_ip, sto
             for chunk in response.iter_bytes(chunk_size=960):
         
                 if stop_event.is_set():
-                    print("STOPPING TTS")
+                    #print("STOPPING TTS")
+                    logger.info("STOPPING TTS")
                     break
         
                 #ulaw, state = sampler.pcm24k_to_ulaw(chunk, state)
@@ -528,107 +538,12 @@ def text_to_speech(voice, text_data, external_media_port, external_media_ip, sto
                 ulaw_queues[external_media_port].put(ulaw)
 
 
-#DEEPGRAM TTS FUNCTION
-def text_to_speech_deepgram(voice, text_data, external_media_port, external_media_ip,stop_event):
-
-    ensure_rtp_worker(external_media_port,external_media_ip)
-    url = "https://api.deepgram.com/v2/speak"
-    params = {
-        "model": "flux-meena-en", #"aura-2-thalia-en",
-        "encoding": "mulaw",
-        "sample_rate": 8000,
-        "container": "none"
-    }
-    headers = {
-        "Authorization": f"Token {DEEPGRAM_API_KEY}",
-        "Content-Type": "application/json"
-    }
-
-    payload = {"text": text_data}
-    buffer = bytearray()
-
-    try:
-        with requests.post(
-            url,
-            params=params,
-            headers=headers,
-            json=payload,
-            stream=True,
-            timeout=(10, 60)
-        ) as response:
-
-            response.raise_for_status()
-
-            for chunk in response.iter_content(chunk_size=4096):
-
-                if stop_event.is_set():
-                    print("STOPPING DEEPGRAM TTS")
-                    break
-
-                if not chunk:
-                    continue
-
-                buffer.extend(chunk)
-
-                while len(buffer) >= 160:
-
-                    if stop_event.is_set():
-                        break
-
-                    ulaw_packet = bytes(buffer[:160])
-                    del buffer[:160]
-
-                    ulaw_queues[external_media_port].put(ulaw_packet)
-
-            # Send the remaining audio, padded with μ-law silence.
-            if buffer and not stop_event.is_set():
-                buffer.extend(b'\xff' * (160 - len(buffer)))
-                ulaw_queues[external_media_port].put(bytes(buffer))
-
-    except requests.RequestException as e:
-        print(f"Deepgram TTS Error: {e}")
-
-#OPENAI TTS FUNCTION
-def text_to_speech_old(voice, text_data, external_media_port, stop_event):
-
-    ensure_rtp_worker(external_media_port)
-
-    state = None
-    sampler = library.Sampler(24000, 8000)
-
-    with client.audio.speech.with_streaming_response.create(
-        model=TTS_MODEL,
-        voice=voice,
-        input=text_data,
-        response_format="pcm"
-    ) as response:
-
-        for chunk in response.iter_bytes(chunk_size=960):
-
-            if stop_event.is_set():
-                print("STOPPING TTS")
-                break
-
-            #ulaw, state = sampler.pcm24k_to_ulaw(chunk, state)
-            
-            # pcm = np.frombuffer(chunk, dtype=np.int16)
-            # pcm8 = soxr.resample(pcm,24000,8000)
-            # pcm8 = pcm8.astype(np.int16)
-            # ulaw = audioop.lin2ulaw(pcm8.tobytes(), 2)
-            
-            pcm = np.frombuffer(chunk, dtype=np.int16).astype(np.float32) / 32768.0
-            pcm8 = soxr.resample(pcm,24000,8000)
-            #pcm8 = pcm8.astype(np.int16)
-            #ulaw = audioop.lin2ulaw(pcm8.tobytes(), 2)
-            ulaw = g711.encode_ulaw(pcm8)
-
-            ulaw_queues[external_media_port].put(ulaw)
-
 async def llm_query(query,external_media_port,external_media_ip):
     await call_agent(query,external_media_port,external_media_ip)
 
 async def handle_voice_stream(websocket):
-    print("Call connected to Bot")
+    #print("Call connected to Bot")
+    logger.info("CALL CONNECTED TO BOT")
     try:
         async for message in websocket:
             message = json.loads(message)
@@ -644,6 +559,7 @@ async def handle_voice_stream(websocket):
                     contact_name = "Prahi"
                 else:
                     contact_name = "Dear,"
+                logger.info("CALL STARTED | call_id: %s | caller_number: %s | did_number: %s | contact_name: %s",call_id,caller_number,did_number,contact_name,)
                 user_details[external_media_port] = {"call_id":call_id,"caller_number":caller_number,"did_number":did_number,"contact_name":contact_name}
                 
                 #create queue for STT - write audio to the queue
@@ -669,25 +585,30 @@ async def handle_voice_stream(websocket):
             elif event=='stop':
                 call_id = message['stop']['callSid']
                 #await websocket.close()
-                print("Stop:"+call_id)
+                #print("Stop:"+call_id)
+                logger.info("CALL STOPPED | call_id: %s", call_id)
                 if external_media_port in ulaw_queues:
                     ulaw_queues[external_media_port].put(None)
 
                 if external_media_port in tts_queues:
                     tts_queues[external_media_port].put(None)
                     
-                print("workers stopped")
+                #print("workers stopped")
+                logger.info("WORKERS STOPPRD | call_id: %s", call_id)
     except websockets.exceptions.ConnectionClosed:
         pass
     except Exception as e:
-        print(f"Unhandled server error: {e}")
+        #print(f"Unhandled server error: {e}")
+        logger.exception("UNHANDLED SERVER ERROR | error: %s", e)
     finally:
-        print("Call disconnected")
+        #print("Call disconnected")
+        logger.info("CALL DISCONNECTED")
         #await websocket.close()
 
 async def main():
     async with websockets.serve(handle_voice_stream, HOST, PORT):
-        print(f"Bot Server running on ws://{HOST}:{PORT}")
+        #print(f"Bot Server running on ws://{HOST}:{PORT}")
+        logger.info("BOT SERVER RUNNING ON | url: ws://%s:%s", HOST, PORT)
         await asyncio.Future()  # run forever
 
 if __name__ == "__main__":
