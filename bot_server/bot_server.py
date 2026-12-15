@@ -6,6 +6,7 @@ import json
 from datetime import datetime
 import base64
 import os
+import requests
 import langid
 from openai import OpenAI
 import config as cfg
@@ -41,7 +42,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langchain.agents.middleware import dynamic_prompt, ModelRequest, before_model, after_model, SummarizationMiddleware
 from langgraph.store.memory import InMemoryStore
 
-#internal imports
+#internal imports for LLM
 from constants import constant
 from app_tools import tool
 from prompts import prompt
@@ -78,30 +79,28 @@ context_schema = agent_context.Context
 system_prompt=prompt.system_prompt
 
 #get your dynamic system prompt here
-dynamic_system_prompt = prompt.dynamic_system_prompt
-dynamic_system_prompt_pass_booking = prompt.dynamic_system_prompt_pass_booking
-dynamic_system_prompt_salon_appointment_booking = prompt.dynamic_system_prompt_appointment_booking
+dynamic_system_prompt_estimate = prompt.dynamic_system_prompt_estimate
 
 #get your hooks here
 log_before_model = hook.log_before_model
 log_after_model = hook.log_after_model
 
 #get your tools for app
-tools_pass_booking = [tool.verify_confirm_pass_ticket,tool.send_payment_link]
+#tools_pass_booking = [tool.verify_confirm_pass_ticket,tool.send_payment_link]
 
 store = InMemoryStore()
 
 #create your agent here
 agent_pass_booking = create_agent(
     model=constant.MODEL,
-    tools=tools_pass_booking,
+    #tools=tools_pass_booking,
     store=store,
     #system_prompt=system_prompt,
     checkpointer=InMemorySaver(),
     #state_schema=state_schema,
     context_schema=context_schema,
     middleware=[
-        dynamic_system_prompt_pass_booking,
+        dynamic_system_prompt_estimate,
         log_before_model,
         log_after_model,
         SummarizationMiddleware(
@@ -123,6 +122,10 @@ TTS_MODEL = cfg.TTS_MODEL
 TTS_VOICE = cfg.TTS_VOICE
 LANGUAGE_SUPPORT = cfg.LANGUAGE_SUPPORT
 
+#deepgram api key
+DEEPGRAM_API_KEY = os.getenv("DEEPGRAM_API_KEY")
+SARVAM_API_KEY= os.getenv("SARVAM_API_KEY")
+
 #create openai client on bot server start
 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -133,7 +136,7 @@ r = redis.Redis(host=cfg.REDIS_HOST, port=cfg.REDIS_PORT, db=0)
 
 client_stt = AsyncOpenAI()
 
-async def stt_worker(external_media_port):
+async def stt_worker(external_media_port,external_media_ip):
 
     queue = stt_queues[external_media_port]
 
@@ -171,9 +174,9 @@ async def stt_worker(external_media_port):
                         transcript = transcript.decode("utf-8")
 
                     if transcript:
-                        asyncio.create_task(llm_query(transcript, external_media_port))
+                        asyncio.create_task(llm_query(transcript, external_media_port,external_media_ip))
                     else:
-                        start_tts(TTS_VOICE, "kindly speak in detail so I can understand, can you please repeat, I can understand English, Hindi and Gujarati languages.", external_media_port)
+                        start_tts(TTS_VOICE, "kindly speak in detail so I can understand, can you please repeat, I can understand English, Hindi and Gujarati languages.", external_media_port,external_media_ip)
 
                 elif event.type == "error":
                     print(event)
@@ -192,12 +195,13 @@ async def stt_worker(external_media_port):
             await conn.input_audio_buffer.commit()
             recv_task.cancel()
 
-def rtp_worker(external_media_port):
+def rtp_worker(external_media_port,external_media_ip):
     q = ulaw_queues[external_media_port]
 
     streamer = library.RTPStreamer(
         sock,
-        "127.0.0.1",
+        #"127.0.0.1",
+        external_media_ip,
         external_media_port
     )
 
@@ -212,7 +216,7 @@ def rtp_worker(external_media_port):
 
         q.task_done()
 
-def tts_worker(external_media_port):
+def tts_worker(external_media_port,external_media_ip):
     q = tts_queues[external_media_port]
 
     while True:
@@ -234,12 +238,13 @@ def tts_worker(external_media_port):
             voice,
             text,
             external_media_port,
+            external_media_ip,
             event
         )
 
         q.task_done()
         
-def ensure_rtp_worker(external_media_port):
+def ensure_rtp_worker(external_media_port,external_media_ip):
 
     if external_media_port not in ulaw_queues:
         ulaw_queues[external_media_port] = queue.Queue()
@@ -251,7 +256,7 @@ def ensure_rtp_worker(external_media_port):
 
         worker = threading.Thread(
             target=rtp_worker,
-            args=(external_media_port,),
+            args=(external_media_port,external_media_ip,),
             daemon=True,
         )
 
@@ -259,7 +264,7 @@ def ensure_rtp_worker(external_media_port):
 
         rtp_workers[external_media_port] = worker
         
-def ensure_tts_worker(external_media_port):
+def ensure_tts_worker(external_media_port,external_media_ip):
     if external_media_port not in tts_queues:
         tts_queues[external_media_port] = queue.Queue()
 
@@ -269,16 +274,16 @@ def ensure_tts_worker(external_media_port):
     ):
         worker = threading.Thread(
             target=tts_worker,
-            args=(external_media_port,),
+            args=(external_media_port,external_media_ip,),
             daemon=True,
         )
         worker.start()
         tts_workers[external_media_port] = worker
 
-async def call_agent(query, external_media_port):
+async def call_agent(query, external_media_port,external_media_ip):
     #now = datetime.now()
     #print("ENSURE TTS WORKER:", now.strftime("%H:%M:%S"))
-    ensure_tts_worker(external_media_port)
+    ensure_tts_worker(external_media_port,external_media_ip)
 
     buffer = ""
     now = datetime.now()
@@ -317,7 +322,7 @@ async def call_agent(query, external_media_port):
             (TTS_VOICE, buffer)
         )
 
-def start_tts(voice, text_data, external_media_port):
+def start_tts(voice, text_data, external_media_port,external_media_ip):
     event = tts_stop_events.setdefault(
         external_media_port, threading.Event()
     )
@@ -325,7 +330,7 @@ def start_tts(voice, text_data, external_media_port):
 
     threading.Thread(
         target=text_to_speech,
-        args=(voice, text_data, external_media_port, event),
+        args=(voice, text_data, external_media_port, external_media_ip,event),
         daemon=True
     ).start()
     
@@ -362,32 +367,90 @@ def stop_tts(external_media_port):
             except queue.Empty:
                 break
 
-import requests
-import os
 
-DEEPGRAM_API_KEY = os.getenv("DEEPGRAM_API_KEY")
+#SARVAN TTS FUNCTION
+def text_to_speech(voice, text_data, external_media_port, external_media_ip, stop_event, language_code="gu-IN"):
+    ensure_rtp_worker(external_media_port, external_media_ip)
+    
+    url = "https://api.sarvam.ai/text-to-speech/stream"
+    
+    headers = {
+        "api-subscription-key": SARVAM_API_KEY,
+        "Content-Type": "application/json"
+    }
+
+    payload = {
+        "text": text_data,
+        "target_language_code": language_code, # Use "gu-IN" for Gujarati, "hi-IN" for Hindi
+        "model": "bulbul:v4-flash",
+        "speaker": "shubh_enhi_ads",  # Pass a valid bulbul:v4-flash speaker ID
+        "output_audio_codec": "mulaw",
+        "speech_sample_rate": 8000,
+        "enable_preprocessing": True           # Helps normalize numbers and currency
+    }
+
+    buffer = bytearray()
+
+    try:
+        with requests.post(
+            url,
+            headers=headers,
+            json=payload,
+            stream=True,
+            timeout=(10, 60)
+        ) as response:
+
+            response.raise_for_status()
+
+            for chunk in response.iter_content(chunk_size=4096):
+
+                if stop_event.is_set():
+                    print("STOPPING SARVAM TTS")
+                    break
+
+                if not chunk:
+                    continue
+
+                buffer.extend(chunk)
+
+                while len(buffer) >= 160:
+
+                    if stop_event.is_set():
+                        break
+
+                    ulaw_packet = bytes(buffer[:160])
+                    del buffer[:160]
+
+                    ulaw_queues[external_media_port].put(ulaw_packet)
+
+            # Send the remaining audio, padded with μ-law silence.
+            if buffer and not stop_event.is_set():
+                buffer.extend(b'\xff' * (160 - len(buffer)))
+                ulaw_queues[external_media_port].put(bytes(buffer))
+
+    except requests.RequestException as e:
+        print(f"Sarvam TTS Error: {e}")
+        if e.response is not None:
+            print(f"Response details: {e.response.text}")
 
 
-def text_to_speech(voice, text_data, external_media_port, stop_event):
+#DEEPGRAM TTS FUNCTION
+def text_to_speech_deepgram(voice, text_data, external_media_port, external_media_ip,stop_event):
 
-    ensure_rtp_worker(external_media_port)
-
-    url = "https://api.deepgram.com/v1/speak"
-
+    ensure_rtp_worker(external_media_port,external_media_ip)
+    url = "https://api.deepgram.com/v2/speak"
     params = {
-        "model": "aura-2-thalia-en",
+        "model": "flux-meena-en", #"aura-2-thalia-en",
         "encoding": "mulaw",
         "sample_rate": 8000,
         "container": "none"
     }
-
     headers = {
         "Authorization": f"Token {DEEPGRAM_API_KEY}",
         "Content-Type": "application/json"
     }
 
     payload = {"text": text_data}
-
     buffer = bytearray()
 
     try:
@@ -431,52 +494,7 @@ def text_to_speech(voice, text_data, external_media_port, stop_event):
     except requests.RequestException as e:
         print(f"Deepgram TTS Error: {e}")
 
-# def text_to_speech(voice, text_data, external_media_port, stop_event):
-
-#     ensure_rtp_worker(external_media_port)
-#     url = "https://api.deepgram.com/v1/speak"
-
-#     params = {
-#         "model": "aura-2-thalia-en",              # e.g. aura-2-thalia-en
-#         "encoding": "mulaw",
-#         "sample_rate": 8000,
-#         "container": "none"
-#     }
-
-#     headers = {
-#         "Authorization": f"Token {DEEPGRAM_API_KEY}",
-#         "Content-Type": "application/json"
-#     }
-
-#     payload = {
-#         "text": text_data
-#     }
-
-#     try:
-#         with requests.post(
-#             url,
-#             params=params,
-#             headers=headers,
-#             json=payload,
-#             stream=True,
-#             timeout=(10, 60)
-#         ) as response:
-
-#             response.raise_for_status()
-
-#             for chunk in response.iter_content(chunk_size=160):
-
-#                 if stop_event.is_set():
-#                     print("STOPPING DEEPGRAM TTS")
-#                     break
-
-#                 if chunk:
-#                     # Already 8 kHz μ-law. No conversion required.
-#                     ulaw_queues[external_media_port].put(chunk)
-
-#     except requests.RequestException as e:
-#         print(f"Deepgram TTS Error: {e}")
-
+#OPENAI TTS FUNCTION
 def text_to_speech_old(voice, text_data, external_media_port, stop_event):
 
     ensure_rtp_worker(external_media_port)
@@ -512,8 +530,8 @@ def text_to_speech_old(voice, text_data, external_media_port, stop_event):
 
             ulaw_queues[external_media_port].put(ulaw)
 
-async def llm_query(query,external_media_port):
-    await call_agent(query,external_media_port)
+async def llm_query(query,external_media_port,external_media_ip):
+    await call_agent(query,external_media_port,external_media_ip)
 
 async def handle_voice_stream(websocket):
     print("Call connected to Bot")
@@ -527,11 +545,12 @@ async def handle_voice_stream(websocket):
                 caller_number = message['start']['from']
                 did_number = message['start']['to']
                 external_media_port = int(message['start']['external_media_port'])
+                external_media_ip = message['start']['external_media_ip']
                 
                 #create queue for STT - write audio to the queue
                 stt_queues[external_media_port] = asyncio.Queue()
                 #create STT worker channel wise
-                stt_tasks[external_media_port] = asyncio.create_task(stt_worker(external_media_port))
+                stt_tasks[external_media_port] = asyncio.create_task(stt_worker(external_media_port,external_media_ip))
             elif event=='media':
                 call_id = message['media']['callSid']
                 payload = message['media']['payload']

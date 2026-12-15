@@ -101,7 +101,7 @@ async def process_stream_data(key,rtp_payload):
             base64_bytes = base64.b64encode(rtp_payload)
             base64_string = base64_bytes.decode('utf-8')
             start_event = {'event':'start','sequenceNumber':1,'start':{'accountSid':'1234','streamSid':'','callSid':call_id,'from':caller_number,'to':did_number,'external_media_port':external_media_port,'mediaFormat':{'encoding':'audio/x-mulaw','sampleRate': 8000,'bitRate': 64, 'bitDepth':8}},'streamSid':''}
-            media_event = {'event': 'media','sequenceNumber': 2,'media': {'chunk': 1,'timestamp': 208,'callSid':call_id,'payload': base64_string,'external_media_port':external_media_port},'streamSid': 'vkslvs'}
+            media_event = {'event': 'media','sequenceNumber': 2,'media': {'chunk': 1,'timestamp': 208,'callSid':call_id,'payload': base64_string,'external_media_port':external_media_port,'external_media_ip':cfg.ASTERISK_SERVER_IP},'streamSid': 'vkslvs'}
             stop_event = {'event':'stop','sequenceNumber': 2,'stop':{'callSid':call_id,'reason':'call_disconnected'},'streamSid':''}
             # if ws_bot_client:
             #     await ws_bot_client.send(json.dumps(media_event))
@@ -126,7 +126,7 @@ async def process_stream_data(key,rtp_payload):
             external_media_port = parsed_call_data['external_media_port']
             base64_bytes = base64.b64encode(rtp_payload)
             base64_string = base64_bytes.decode('utf-8')
-            start_event = {'event':'start','sequenceNumber':1,'start':{'accountSid':'1234','streamSid':'','callSid':call_id,'from':caller_number,'to':did_number,'external_media_port':external_media_port,'mediaFormat':{'encoding':'audio/x-mulaw','sampleRate': 8000,'bitRate': 64, 'bitDepth':8}},'streamSid':''}
+            start_event = {'event':'start','sequenceNumber':1,'start':{'accountSid':'1234','streamSid':'','callSid':call_id,'from':caller_number,'to':did_number,'external_media_port':external_media_port,'external_media_ip':cfg.ASTERISK_SERVER_IP,'mediaFormat':{'encoding':'audio/x-mulaw','sampleRate': 8000,'bitRate': 64, 'bitDepth':8}},'streamSid':''}
             media_event = {'event': 'media','sequenceNumber': 2,'media': {'chunk': 1,'timestamp': 208,'payload': base64_bytes,'external_media_port':external_media_port},'streamSid': 'vkslvs'}
             stop_event = {'event':'stop','sequenceNumber': 2,'stop':{'callSid':call_id,'reason':'call_disconnected'},'streamSid':''}
 
@@ -258,7 +258,7 @@ async def ari_events(user,password,app):
 
                 if channel_name=='PJSIP':
                     #print("STOP: "+call_id)
-                    stop_event = {'event':'stop','sequenceNumber': 2,'stop':{'callSid':call_id,'reason':'call_disconnected'},'streamSid':''}
+                    stop_event = {'event':'stop','sequenceNumber': 2,'stop':{'callSid':call_id,'reason':'call_disconnected','external_media_ip':cfg.ASTERISK_SERVER_IP},'streamSid':''}
                     #await ws_bot_client.send(json.dumps(stop_event))
                     if ws_bot_client is None:
                         await connect_bot_websocket()

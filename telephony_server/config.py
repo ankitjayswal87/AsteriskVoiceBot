@@ -6,6 +6,7 @@ RTP_SERVER = '0.0.0.0' #Listening media stream on this server
 RTP_PORT = 6000 #Port of media server
 ASTERISK_SERVER = 'localhost'
 ASTERISK_PORT = '8088'
+ASTERISK_SERVER_IP = '127.0.0.1'
 EXTERNAL_APP_SERVER = '127.0.0.1' # 13.233.208.0 this is IP of server where your code is placed
 CODEC = 'ulaw' #codec for streaming
 REDIS_HOST = 'localhost' #Redis server
