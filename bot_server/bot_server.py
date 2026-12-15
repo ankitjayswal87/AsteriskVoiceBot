@@ -30,6 +30,7 @@ ulaw_queues = {}
 rtp_workers = {}
 stt_queues = {}      # external_media_port -> asyncio.Queue
 stt_tasks = {}       # external_media_port -> asyncio.Task
+user_details = {} #{19450:{"phone":"9979122345","name":"abc"}}
 
 from dotenv import load_dotenv
 load_dotenv()
@@ -121,6 +122,7 @@ STT_MODEL = cfg.STT_MODEL
 TTS_MODEL = cfg.TTS_MODEL
 TTS_VOICE = cfg.TTS_VOICE
 LANGUAGE_SUPPORT = cfg.LANGUAGE_SUPPORT
+TTS_ENGINE = cfg.TTS_ENGINE
 
 #deepgram api key
 DEEPGRAM_API_KEY = os.getenv("DEEPGRAM_API_KEY")
@@ -288,10 +290,13 @@ async def call_agent(query, external_media_port,external_media_ip):
     buffer = ""
     now = datetime.now()
     #print("CALL AGENT:", now.strftime("%H:%M:%S"))
-    thread_id = "asdf"
+    #print(f"contact_name IN CALL AGENT: {user_details[external_media_port]["contact_name"]}")
+    call_id = user_details[external_media_port]["call_id"]
+    thread_id = call_id
+    caller_number = user_details[external_media_port]["caller_number"]
     user_id = "Prahi"
-    contact_name = "Prahi"
-    phone = "9979272423"
+    contact_name = user_details[external_media_port]["contact_name"]
+    phone = user_details[external_media_port]["caller_number"]
     account_id = "asdafsdfs"
 
     async for event in agent_pass_booking.astream_events(
@@ -368,70 +373,159 @@ def stop_tts(external_media_port):
                 break
 
 
-#SARVAN TTS FUNCTION
+#TTS FUNCTION
 def text_to_speech(voice, text_data, external_media_port, external_media_ip, stop_event, language_code="gu-IN"):
     ensure_rtp_worker(external_media_port, external_media_ip)
     
-    url = "https://api.sarvam.ai/text-to-speech/stream"
+    if TTS_ENGINE=="sarvam":
     
-    headers = {
-        "api-subscription-key": SARVAM_API_KEY,
-        "Content-Type": "application/json"
-    }
+        url = "https://api.sarvam.ai/text-to-speech/stream"
+        
+        headers = {
+            "api-subscription-key": SARVAM_API_KEY,
+            "Content-Type": "application/json"
+        }
 
-    payload = {
-        "text": text_data,
-        "target_language_code": language_code, # Use "gu-IN" for Gujarati, "hi-IN" for Hindi
-        "model": "bulbul:v4-flash",
-        "speaker": "shubh_enhi_ads",  # Pass a valid bulbul:v4-flash speaker ID
-        "output_audio_codec": "mulaw",
-        "speech_sample_rate": 8000,
-        "enable_preprocessing": True           # Helps normalize numbers and currency
-    }
+        payload = {
+            "text": text_data,
+            "target_language_code": language_code, # Use "gu-IN" for Gujarati, "hi-IN" for Hindi
+            "model": "bulbul:v4-flash",
+            "speaker": "shubh_enhi_ads",  # Pass a valid bulbul:v4-flash speaker ID
+            "output_audio_codec": "mulaw",
+            "speech_sample_rate": 8000,
+            "enable_preprocessing": True           # Helps normalize numbers and currency
+        }
 
-    buffer = bytearray()
+        buffer = bytearray()
 
-    try:
-        with requests.post(
-            url,
-            headers=headers,
-            json=payload,
-            stream=True,
-            timeout=(10, 60)
-        ) as response:
+        try:
+            with requests.post(
+                url,
+                headers=headers,
+                json=payload,
+                stream=True,
+                timeout=(10, 60)
+            ) as response:
 
-            response.raise_for_status()
+                response.raise_for_status()
 
-            for chunk in response.iter_content(chunk_size=4096):
-
-                if stop_event.is_set():
-                    print("STOPPING SARVAM TTS")
-                    break
-
-                if not chunk:
-                    continue
-
-                buffer.extend(chunk)
-
-                while len(buffer) >= 160:
+                for chunk in response.iter_content(chunk_size=4096):
 
                     if stop_event.is_set():
+                        print("STOPPING SARVAM TTS")
                         break
 
-                    ulaw_packet = bytes(buffer[:160])
-                    del buffer[:160]
+                    if not chunk:
+                        continue
 
-                    ulaw_queues[external_media_port].put(ulaw_packet)
+                    buffer.extend(chunk)
 
-            # Send the remaining audio, padded with μ-law silence.
-            if buffer and not stop_event.is_set():
-                buffer.extend(b'\xff' * (160 - len(buffer)))
-                ulaw_queues[external_media_port].put(bytes(buffer))
+                    while len(buffer) >= 160:
 
-    except requests.RequestException as e:
-        print(f"Sarvam TTS Error: {e}")
-        if e.response is not None:
-            print(f"Response details: {e.response.text}")
+                        if stop_event.is_set():
+                            break
+
+                        ulaw_packet = bytes(buffer[:160])
+                        del buffer[:160]
+
+                        ulaw_queues[external_media_port].put(ulaw_packet)
+
+                # Send the remaining audio, padded with μ-law silence.
+                if buffer and not stop_event.is_set():
+                    buffer.extend(b'\xff' * (160 - len(buffer)))
+                    ulaw_queues[external_media_port].put(bytes(buffer))
+
+        except requests.RequestException as e:
+            print(f"Sarvam TTS Error: {e}")
+            if e.response is not None:
+                print(f"Response details: {e.response.text}")
+    elif TTS_ENGINE=="deepgram":
+        url = "https://api.deepgram.com/v2/speak"
+        params = {
+                "model": "flux-meena-en", #"aura-2-thalia-en",
+                "encoding": "mulaw",
+                "sample_rate": 8000,
+                "container": "none"
+            }
+        headers = {
+                "Authorization": f"Token {DEEPGRAM_API_KEY}",
+                "Content-Type": "application/json"
+            }
+        
+        payload = {"text": text_data}
+        buffer = bytearray()
+        
+        try:
+            with requests.post(
+                url,
+                params=params,
+                headers=headers,
+                json=payload,
+                stream=True,
+                timeout=(10, 60)
+                ) as response:
+        
+                response.raise_for_status()
+        
+                for chunk in response.iter_content(chunk_size=4096):
+        
+                    if stop_event.is_set():
+                        print("STOPPING DEEPGRAM TTS")
+                        break
+        
+                    if not chunk:
+                        continue
+        
+                    buffer.extend(chunk)
+        
+                    while len(buffer) >= 160:
+        
+                        if stop_event.is_set():
+                            break
+        
+                        ulaw_packet = bytes(buffer[:160])
+                        del buffer[:160]
+        
+                        ulaw_queues[external_media_port].put(ulaw_packet)
+        
+                    # Send the remaining audio, padded with μ-law silence.
+                    if buffer and not stop_event.is_set():
+                        buffer.extend(b'\xff' * (160 - len(buffer)))
+                        ulaw_queues[external_media_port].put(bytes(buffer))
+        
+        except requests.RequestException as e:
+            print(f"Deepgram TTS Error: {e}")
+    elif TTS_ENGINE=="openai":
+        state = None
+        sampler = library.Sampler(24000, 8000)
+        
+        with client.audio.speech.with_streaming_response.create(
+            model=TTS_MODEL,
+            voice=voice,
+            input=text_data,
+            response_format="pcm"
+            ) as response:
+        
+            for chunk in response.iter_bytes(chunk_size=960):
+        
+                if stop_event.is_set():
+                    print("STOPPING TTS")
+                    break
+        
+                #ulaw, state = sampler.pcm24k_to_ulaw(chunk, state)
+                    
+                # pcm = np.frombuffer(chunk, dtype=np.int16)
+                # pcm8 = soxr.resample(pcm,24000,8000)
+                # pcm8 = pcm8.astype(np.int16)
+                # ulaw = audioop.lin2ulaw(pcm8.tobytes(), 2)
+                    
+                pcm = np.frombuffer(chunk, dtype=np.int16).astype(np.float32) / 32768.0
+                pcm8 = soxr.resample(pcm,24000,8000)
+                #pcm8 = pcm8.astype(np.int16)
+                #ulaw = audioop.lin2ulaw(pcm8.tobytes(), 2)
+                ulaw = g711.encode_ulaw(pcm8)
+        
+                ulaw_queues[external_media_port].put(ulaw)
 
 
 #DEEPGRAM TTS FUNCTION
@@ -546,6 +640,11 @@ async def handle_voice_stream(websocket):
                 did_number = message['start']['to']
                 external_media_port = int(message['start']['external_media_port'])
                 external_media_ip = message['start']['external_media_ip']
+                if caller_number=="101":
+                    contact_name = "Prahi"
+                else:
+                    contact_name = "Dear,"
+                user_details[external_media_port] = {"call_id":call_id,"caller_number":caller_number,"did_number":did_number,"contact_name":contact_name}
                 
                 #create queue for STT - write audio to the queue
                 stt_queues[external_media_port] = asyncio.Queue()

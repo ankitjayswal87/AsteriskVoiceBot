@@ -8,3 +8,4 @@ TTS_VOICE = 'nova'
 REDIS_HOST = '127.0.0.1'
 REDIS_PORT = 6379
 LANGUAGE_SUPPORT = ['en','hi','gu']
+TTS_ENGINE= 'sarvam'
