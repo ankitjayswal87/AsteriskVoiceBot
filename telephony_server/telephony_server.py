@@ -1,3 +1,5 @@
+from dotenv import load_dotenv
+load_dotenv()
 import websockets
 import asyncio
 import socket
@@ -8,7 +10,7 @@ import os
 import uuid
 import base64
 import random
-import config as cf
+#import config as cf
 import redis
 from ari_class import ARIClass
 from cachetools import TTLCache
@@ -249,7 +251,7 @@ async def main():
     
     #bot_listener_task = asyncio.create_task(listen_to_bot_message(ws_bot_client))
     udp_task = asyncio.create_task(udp_server())
-    ari_task = asyncio.create_task(ari_events(user=cfg.USER, password=cfg.PASS, app=cfg.APP))
+    ari_task = asyncio.create_task(ari_events(user=cfg.ARI_USER, password=cfg.ARI_PASS, app=cfg.APP))
     await asyncio.gather(udp_task, ari_task)
 
 if __name__ == "__main__":
