@@ -82,9 +82,6 @@ state_schema = agent_state.CustomState
 #get your agent context_schema here
 context_schema = agent_context.Context
 
-#get your system prompt for app
-system_prompt=prompt.system_prompt
-
 #get your dynamic system prompt here
 dynamic_system_prompt_estimate = prompt.dynamic_system_prompt_estimate
 
@@ -122,12 +119,9 @@ agent_pass_booking = create_agent(
 #read config parameters
 HOST = cfg.BOT_SERVER
 PORT = cfg.BOT_PORT
-LLM_SERVER = cfg.LLM_SERVER
-LLM_PORT = cfg.LLM_PORT
 STT_MODEL = cfg.STT_MODEL
 TTS_MODEL = cfg.TTS_MODEL
 TTS_VOICE = cfg.TTS_VOICE
-LANGUAGE_SUPPORT = cfg.LANGUAGE_SUPPORT
 TTS_ENGINE = cfg.TTS_ENGINE
 
 #deepgram api key
@@ -148,7 +142,7 @@ async def stt_worker(external_media_port,external_media_ip):
 
     queue = stt_queues[external_media_port]
 
-    async with client_stt.realtime.connect(model="gpt-realtime") as conn:
+    async with client_stt.realtime.connect(model=STT_MODEL) as conn:
 
         await conn.session.update(
             session={
@@ -173,12 +167,9 @@ async def stt_worker(external_media_port,external_media_ip):
             async for event in conn:
 
                 if event.type == "conversation.item.input_audio_transcription.delta":
-                    #print("PARTIAL:", event.delta)
                     logger.info("PARTIAL: %s", event.delta)
                 elif event.type == "conversation.item.input_audio_transcription.completed":
-                    #print("FINAL:", event.transcript)
                     logger.info("FINAL: %s", event.transcript)
-                    #print(type(event.transcript))
                     transcript = event.transcript
                     if isinstance(transcript, bytes):
                         transcript = transcript.decode("utf-8")
@@ -189,7 +180,6 @@ async def stt_worker(external_media_port,external_media_ip):
                         start_tts(TTS_VOICE, "kindly speak in detail so I can understand, can you please repeat, I can understand English, Hindi and Gujarati languages.", external_media_port,external_media_ip)
 
                 elif event.type == "error":
-                    #print(event)
                     logger.error("ERROR EVENT: %s", event)
 
         recv_task = asyncio.create_task(receiver())
@@ -220,7 +210,6 @@ def rtp_worker(external_media_port,external_media_ip):
         item = q.get()
 
         if item is None:
-            #print("STOPPING RTP WORKER")
             logger.info("STOPPING RTP WORKER")
             break
 
@@ -235,7 +224,6 @@ def tts_worker(external_media_port,external_media_ip):
         item = q.get()
 
         if item is None:
-            #print("STOPPING TTS WORKER")
             logger.info("STOPPING TTS WORKER")
             break
 
@@ -416,7 +404,6 @@ def text_to_speech(voice, text_data, external_media_port, external_media_ip, sto
                 for chunk in response.iter_content(chunk_size=4096):
 
                     if stop_event.is_set():
-                        #print("STOPPING SARVAM TTS")
                         logger.info("STOPPING SARVAM TTS")
                         break
 
@@ -441,10 +428,8 @@ def text_to_speech(voice, text_data, external_media_port, external_media_ip, sto
                     ulaw_queues[external_media_port].put(bytes(buffer))
 
         except requests.RequestException as e:
-            #print(f"Sarvam TTS Error: {e}")
             logger.exception("SARVAM TTS ERROR | error: %s", e)
             if e.response is not None:
-                #print(f"Response details: {e.response.text}")
                 logger.info("RESPONSE DETAILS | response: %s", e.response.text)
     elif TTS_ENGINE=="deepgram":
         url = "https://api.deepgram.com/v2/speak"
@@ -477,7 +462,6 @@ def text_to_speech(voice, text_data, external_media_port, external_media_ip, sto
                 for chunk in response.iter_content(chunk_size=4096):
         
                     if stop_event.is_set():
-                        #print("STOPPING DEEPGRAM TTS")
                         logger.info("STOPPING DEEPGRAM TTS")
                         break
         
@@ -502,7 +486,6 @@ def text_to_speech(voice, text_data, external_media_port, external_media_ip, sto
                         ulaw_queues[external_media_port].put(bytes(buffer))
         
         except requests.RequestException as e:
-            #print(f"Deepgram TTS Error: {e}")
             logger.exception("DEEPGRAM TTS ERROR | error: %s", e)
     elif TTS_ENGINE=="openai":
         state = None
@@ -518,7 +501,6 @@ def text_to_speech(voice, text_data, external_media_port, external_media_ip, sto
             for chunk in response.iter_bytes(chunk_size=960):
         
                 if stop_event.is_set():
-                    #print("STOPPING TTS")
                     logger.info("STOPPING TTS")
                     break
         
@@ -542,7 +524,6 @@ async def llm_query(query,external_media_port,external_media_ip):
     await call_agent(query,external_media_port,external_media_ip)
 
 async def handle_voice_stream(websocket):
-    #print("Call connected to Bot")
     logger.info("CALL CONNECTED TO BOT")
     try:
         async for message in websocket:
@@ -585,7 +566,6 @@ async def handle_voice_stream(websocket):
             elif event=='stop':
                 call_id = message['stop']['callSid']
                 #await websocket.close()
-                #print("Stop:"+call_id)
                 logger.info("CALL STOPPED | call_id: %s", call_id)
                 if external_media_port in ulaw_queues:
                     ulaw_queues[external_media_port].put(None)
@@ -593,21 +573,17 @@ async def handle_voice_stream(websocket):
                 if external_media_port in tts_queues:
                     tts_queues[external_media_port].put(None)
                     
-                #print("workers stopped")
                 logger.info("WORKERS STOPPRD | call_id: %s", call_id)
     except websockets.exceptions.ConnectionClosed:
         pass
     except Exception as e:
-        #print(f"Unhandled server error: {e}")
         logger.exception("UNHANDLED SERVER ERROR | error: %s", e)
     finally:
-        #print("Call disconnected")
         logger.info("CALL DISCONNECTED")
         #await websocket.close()
 
 async def main():
     async with websockets.serve(handle_voice_stream, HOST, PORT):
-        #print(f"Bot Server running on ws://{HOST}:{PORT}")
         logger.info("BOT SERVER RUNNING ON | url: ws://%s:%s", HOST, PORT)
         await asyncio.Future()  # run forever
 

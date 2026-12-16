@@ -69,11 +69,11 @@ def book_bus_ticket(from_city:str,to_city:str,journey_date:str,seats:str,runtime
     return f"Your {seats} tickets from {from_city} to {to_city} on {journey_date} have been reserved. Please click the payment link sent to your mobile number, to complete the payment and confirm your booking. Thank you!"
 
 #search query here for general FAQs
-@tool
-def knowledge_base(query:str)->str:
-    """Search here for general questions regarding bus policy"""
-    docs = vector_data.similarity_search(query,k=2)
-    return docs
+# @tool
+# def knowledge_base(query:str)->str:
+#     """Search here for general questions regarding bus policy"""
+#     docs = vector_data.similarity_search(query,k=2)
+#     return docs
 
 
 @tool(return_direct=True)

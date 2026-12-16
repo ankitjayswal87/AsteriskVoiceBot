@@ -32,52 +32,13 @@ channel_playbacks = {}
 external_media_channels = {}
 bridges = {}
 
-#filler_prompts = ["give_me_sec_new", "just_moment_new", "wait_new"]
-filler_prompts = {
-    "en": cfg.EN_FILLER_ARRAY,
-    "hi": cfg.HI_FILLER_ARRAY,
-    "gu": cfg.GU_FILLER_ARRAY
-}
-
 async def connect_bot_websocket():
     global ws_bot_client
     try:
         ws_bot_client = await websockets.connect(ws_bot_url)
-        #print("Bot Server connected")
         logger.info("BOT SERVER CONNECTED")
     except Exception as e:
-        #print("Websocket connection error:", e)
         logger.exception("WEBSOCKET CONNECTION ERROR | error: %s", e)
-
-async def listen_to_bot_message(websocket):
-    import random
-    try:
-        while True:
-            message = await websocket.recv()
-            message = json.loads(message)
-            event = message['event']
-            # call_id = message['tts']['callSid']
-            # stt_flag = message['tts']['stt']
-            if event=='tts':
-                call_id = message['tts']['callSid']
-                stt_flag = message['tts']['stt']
-                if stt_flag==False:
-                    # set here the not able to understand message
-                    ari.play_prompt(call_id,prompt_path+'clear_loud_new')
-                else:
-                    # playback the bot response here
-                    tts_file = "/tmp/"+call_id+"_tts_new"
-                    #response = ari.play_prompt(call_id,tts_file)
-            elif event=='stt':
-                call_id = message['stt']['callSid']
-                language = message['stt']['language']
-                filler_prompt_array = filler_prompts.get(language)
-                random_filler_prompt = random.choice(filler_prompt_array)
-                # time.sleep(0.2)
-                # response = ari.play_prompt(call_id,prompt_path+random_filler_prompt)
-    except websockets.exceptions.ConnectionClosed:
-        #print("Connection closed")
-        logger.info("CONNECTION CLOSED")
 
 # UDP RTP Server handler
 async def udp_server(host=cfg.RTP_SERVER, port=cfg.RTP_PORT):
@@ -86,7 +47,6 @@ async def udp_server(host=cfg.RTP_SERVER, port=cfg.RTP_PORT):
     udp.bind((host, port))
     udp.setblocking(False)
 
-    #print(f"RTP Media Server listening on {host}:{port}")
     logger.info("RTP MEDIA SERVER LISTENING ON | HOST:PORT %s:%s", host, port)
 
     while True:
@@ -102,7 +62,7 @@ async def udp_server(host=cfg.RTP_SERVER, port=cfg.RTP_PORT):
 async def process_stream_data(key,rtp_payload):
     try:
         if cache.get(key):
-            #print("DATA GOT FROM CACHE....")
+            #logger.info("DATA GOT FROM CACHE....")
             parsed_call_data = cache.get(key)
             call_id = parsed_call_data['call_id']
             caller_number = parsed_call_data['caller_number']
@@ -121,7 +81,6 @@ async def process_stream_data(key,rtp_payload):
             try:
                 await ws_bot_client.send(json.dumps(media_event))
             except websockets.exceptions.ConnectionClosed:
-                #print("Reconnecting after close...")
                 logger.info("RECONNECTING AFTER CLOSE")
                 await connect_bot_websocket()
                 await ws_bot_client.send(json.dumps(media_event))
@@ -143,14 +102,13 @@ async def process_stream_data(key,rtp_payload):
 
             # connecting to Bot websocket server on call start
             await connect_bot_websocket()
-            bot_listener_task = asyncio.create_task(listen_to_bot_message(ws_bot_client))
+            #bot_listener_task = asyncio.create_task(listen_to_bot_message(ws_bot_client))
 
             if ws_bot_client:
                 await ws_bot_client.send(json.dumps(start_event))
                 #await ws.close(code=1000, reason="Client done")
 
     except Exception as e:
-        #print("Error in process_stream_data:", e)
         logger.exception("ERROR IN PROCESS STREAM DATA | error: %s", e)
 
 async def ari_events(user,password,app):
@@ -164,14 +122,12 @@ async def ari_events(user,password,app):
             msg = await ws.recv()
             msg = json.loads(msg)
             event_type = msg['type']
-            #print(event_type)
-            #print(msg)
+            
             if(event_type=='StasisStart'):
                 channelid = msg['channel']['id']
                 channel_name = msg['channel']['name']
                 channel_name = channel_name.split("/")[0]
-                #print(channel_name)
-                #print("START: "+channelid)
+                
                 ari.answer_call(channelid)
                 
                 # Tracking SIP channel
@@ -185,7 +141,6 @@ async def ari_events(user,password,app):
                     response = ari.create_external_media(cfg.APP,cfg.EXTERNAL_APP_SERVER+":"+str(cfg.RTP_PORT),cfg.CODEC)
                     external_media_channelid = response['id']
                     port = response['channelvars']['UNICASTRTP_LOCAL_PORT']
-                    #print("CREATE:"+external_media_channelid+"--"+port)
                     logger.info("EXTERNAL MEDIA CHANNEL CREATED | channel_id: %s | port: %s",external_media_channelid,port,)
                     #external_media_channels[incoming_sip_channel_id] = external_media_channelid
                     external_media_channels[incoming_sip_channel_id] = {"channel_id": external_media_channelid,"port": port}
@@ -261,7 +216,7 @@ async def ari_events(user,password,app):
                     del bridges[call_id]
                     ari.delete_bridge(bridge_id)
                 if call_id in external_media_channels:
-                    #print("END:"+str(external_media_channelid))
+                    logger.info("END: %s",external_media_channelid)
                     media_info = external_media_channels.get(call_id)
                     external_media_channelid = media_info["channel_id"]
                     del external_media_channels[call_id]
@@ -270,7 +225,6 @@ async def ari_events(user,password,app):
                 # 	del external_media_channels[call_id]
 
                 if channel_name=='PJSIP':
-                    #print("STOP: "+call_id)
                     stop_event = {'event':'stop','sequenceNumber': 2,'stop':{'callSid':call_id,'reason':'call_disconnected','external_media_ip':cfg.ASTERISK_SERVER_IP},'streamSid':''}
                     #await ws_bot_client.send(json.dumps(stop_event))
                     if ws_bot_client is None:
@@ -278,7 +232,6 @@ async def ari_events(user,password,app):
                     try:
                         await ws_bot_client.send(json.dumps(stop_event))
                     except websockets.exceptions.ConnectionClosed:
-                        #print("Reconnecting after close in stop event...")
                         logger.info("RECONNECTING AFTER CLOSE IN STOP EVENT")
                         await connect_bot_websocket()
                         await ws_bot_client.send(json.dumps(stop_event))
@@ -303,5 +256,4 @@ if __name__ == "__main__":
     try:
         asyncio.run(main())
     except KeyboardInterrupt:
-        #print("Server stopped")
         logger.info("SERVER STOPPED")
