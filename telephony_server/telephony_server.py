@@ -15,6 +15,9 @@ import redis
 from ari_class import ARIClass
 from cachetools import TTLCache
 import config as cfg
+import numpy as np
+from silero_vad import load_silero_vad, VADIterator
+import audioop
 import logging
 logging.basicConfig(
     level=logging.INFO,
@@ -33,6 +36,53 @@ prompt_path = os.path.join(current_dir, "..", "prompts/")
 channel_playbacks = {}
 external_media_channels = {}
 bridges = {}
+
+# Load ONNX model once globally (thread-safe for creating separate VADIterators)
+vad_model = load_silero_vad(onnx=True)
+CHUNK_SAMPLES = 256  # Required by Silero VAD for 8000 Hz (32ms)
+# Store per-call VAD state keyed by "port:<port>"
+call_vad_states: dict[str, dict] = {}
+
+# How call_vad_states looks in memory during two concurrent calls:
+# {
+#     "port:15605": {
+#         "iterator": <VADIterator object for caller 1>,
+#         "buffer": array([0.012, -0.004, ...], dtype=float32),
+#         "is_speaking": True,
+#         "last_seen": 1734439800.12
+#     },
+#     "port:15606": {
+#         "iterator": <VADIterator object for caller 2>,
+#         "buffer": array([0.000, 0.001, ...], dtype=float32),
+#         "is_speaking": False,
+#         "last_seen": 1734439800.14
+#     }
+# }
+
+def get_or_create_vad_state(key: str) -> dict:
+    if key not in call_vad_states:
+        call_vad_states[key] = {
+            "iterator": VADIterator(
+                vad_model,
+                threshold=0.8,              # Tune 0.6 - 0.8 to reject background noise
+                sampling_rate=8000,
+                min_silence_duration_ms=700, # Matches your 700ms pause
+                speech_pad_ms=100,
+            ),
+            "buffer": np.array([], dtype=np.float32),
+            "is_speaking": False,
+            "last_seen": time.monotonic(),
+        }
+    state = call_vad_states[key]
+    state["last_seen"] = time.monotonic()
+    return state
+
+def cleanup_stale_calls(max_idle_sec: float = 30.0):
+    """Call this periodically or on call hangup to prevent memory leaks."""
+    now = time.monotonic()
+    stale_keys = [k for k, v in call_vad_states.items() if now - v["last_seen"] > max_idle_sec]
+    for k in stale_keys:
+        del call_vad_states[k]
 
 async def connect_bot_websocket():
     global ws_bot_client
@@ -59,6 +109,31 @@ async def udp_server(host=cfg.RTP_SERVER, port=cfg.RTP_PORT):
 
         # Create Redis key e.g port:15605
         key = "port:"+str(rinfo[1])
+        state = get_or_create_vad_state(key)
+        # 1. Decode 8000 Hz ulaw -> float32 [-1.0, 1.0]
+        pcm_bytes = audioop.ulaw2lin(rtp_payload, 2)
+        samples = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+        state["buffer"] = np.concatenate((state["buffer"], samples))
+        
+        # 2. Feed exact 256-sample chunks into this call's VADIterator
+        while len(state["buffer"]) >= CHUNK_SAMPLES:
+            chunk = state["buffer"][:CHUNK_SAMPLES]
+            state["buffer"] = state["buffer"][CHUNK_SAMPLES:]
+
+            speech_event = state["iterator"](chunk, return_seconds=False)
+            if speech_event:
+                if "start" in speech_event:
+                    state["is_speaking"] = True
+                    logger.info("[%s] Human speech STARTED", key)
+                    # Trigger barge-in / clear outgoing audio queue here
+                    # asyncio.create_task(on_speech_start(key))
+
+                elif "end" in speech_event:
+                    state["is_speaking"] = False
+                    logger.info("[%s] Human speech ENDED", key)
+                    # Trigger end-of-utterance processing here
+                    # asyncio.create_task(on_speech_end(key))
+        
         asyncio.create_task(process_stream_data(key,rtp_payload))
 
 async def process_stream_data(key,rtp_payload):
@@ -221,6 +296,7 @@ async def ari_events(user,password,app):
                     logger.info("END: %s",external_media_channelid)
                     media_info = external_media_channels.get(call_id)
                     external_media_channelid = media_info["channel_id"]
+                    external_media_port = "port:"+str(media_info["port"])
                     del external_media_channels[call_id]
                     ari.hangup_call(str(external_media_channelid))
                 # if call_id in external_media_channels:
@@ -237,6 +313,9 @@ async def ari_events(user,password,app):
                         logger.info("RECONNECTING AFTER CLOSE IN STOP EVENT")
                         await connect_bot_websocket()
                         await ws_bot_client.send(json.dumps(stop_event))
+                    #cleanup_stale_calls()
+                    call_vad_states.pop(external_media_port, None)
+                    logger.info("DELETED VAD STATES FOR: %s",external_media_port)
                     if os.path.exists("/tmp/"+call_id+".raw"):
                         os.remove("/tmp/"+call_id+".raw")
                     if os.path.exists("/tmp/"+call_id+"_tts.pcm"):
