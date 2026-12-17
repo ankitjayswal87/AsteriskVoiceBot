@@ -90,14 +90,14 @@ log_before_model = hook.log_before_model
 log_after_model = hook.log_after_model
 
 #get your tools for app
-#tools_pass_booking = [tool.verify_confirm_pass_ticket,tool.send_payment_link]
+tools = [tool.send_quotation]
 
 store = InMemoryStore()
 
 #create your agent here
 agent_pass_booking = create_agent(
     model=constant.MODEL,
-    #tools=tools_pass_booking,
+    tools=tools,
     store=store,
     #system_prompt=system_prompt,
     checkpointer=InMemorySaver(),
@@ -153,7 +153,8 @@ async def stt_worker(external_media_port,external_media_ip):
                             "type": "audio/pcmu"
                         },
                         "transcription": {
-                            "model": "gpt-4o-mini-transcribe"
+                            "model": "gpt-4o-mini-transcribe",
+                            "language": "gu"
                         },
                         "turn_detection": {
                             "type": "server_vad"
@@ -176,8 +177,8 @@ async def stt_worker(external_media_port,external_media_ip):
 
                     if transcript:
                         asyncio.create_task(llm_query(transcript, external_media_port,external_media_ip))
-                    else:
-                        start_tts(TTS_VOICE, "kindly speak in detail so I can understand, can you please repeat, I can understand English, Hindi and Gujarati languages.", external_media_port,external_media_ip)
+                    # else:
+                    #     start_tts(TTS_VOICE, "kindly speak in detail so I can understand, can you please repeat, I can understand English, Hindi and Gujarati languages.", external_media_port,external_media_ip)
 
                 elif event.type == "error":
                     logger.error("ERROR EVENT: %s", event)
@@ -296,7 +297,7 @@ async def call_agent(query, external_media_port,external_media_ip):
     async for event in agent_pass_booking.astream_events(
     {"messages": [HumanMessage(content=query)]},
     {
-        "configurable": {"thread_id": thread_id,"user_id": user_id,"user_name": contact_name,"phone": phone,"account_id": account_id}
+        "configurable": {"thread_id": thread_id,"user_id": user_id,"user_name": contact_name,"phone": phone,"account_id": account_id,"caller_number":caller_number}
     },
     context=context_schema(user_name=contact_name),
     version="v2"

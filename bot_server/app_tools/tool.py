@@ -35,6 +35,17 @@ def generate_appointment_id():
 embeddings = OpenAIEmbeddings()
 #vector_data = FAISS.load_local(constant.VECTOR_DB,embeddings,allow_dangerous_deserialization=True)
 
+#send quotation
+@tool(return_direct=True)
+def send_quotation(quotation_details:list,contact_number:str,runtime: ToolRuntime, config: RunnableConfig):
+    """send quotation details here,
+    quotation_details=[{"item_code":"WHEAT","quantity":"20"},{"item_code":"BASMATI","quantity":"10"},{"item_code":"BAJARI","quantity":"20"},{"item_code":"RAGI","quantity":"30"}]
+    contact_number=9979274568
+    """
+    caller_number = config.get("configurable", {}).get("caller_number")
+    logger.info("QUOTATION DETAILS: %s",quotation_details)
+    logger.info("USE THESE DETAILS FOR SENDING QUOTATION ON WHATSAPP NUMBER: %s",caller_number)
+
 #verify the ticket details and confirm with user
 @tool(return_direct=True)
 def verify_confirm_ticket(from_city:str,to_city:str,journey_date:str,seats:str,runtime: ToolRuntime, config: RunnableConfig)->str:
