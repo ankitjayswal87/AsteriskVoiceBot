@@ -564,6 +564,7 @@ async def handle_voice_stream(websocket):
             elif event=='talk_end':
                 call_id = message['talk_end']['callSid']
                 external_media_port = int(message['talk_end']['external_media_port'])
+                #logger.info("TALK END RECEIVED FROM TELEPHONY: %s",external_media_port)
             elif event=='stop':
                 call_id = message['stop']['callSid']
                 #await websocket.close()

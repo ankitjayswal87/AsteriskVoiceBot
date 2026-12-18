@@ -37,6 +37,8 @@ channel_playbacks = {}
 external_media_channels = {}
 bridges = {}
 
+import torch
+torch.set_num_threads(1)
 # Load ONNX model once globally (thread-safe for creating separate VADIterators)
 vad_model = load_silero_vad(onnx=True)
 CHUNK_SAMPLES = 256  # Required by Silero VAD for 8000 Hz (32ms)
@@ -125,16 +127,32 @@ async def udp_server(host=cfg.RTP_SERVER, port=cfg.RTP_PORT):
                 if "start" in speech_event:
                     state["is_speaking"] = True
                     logger.info("[%s] Human speech STARTED", key)
-                    # Trigger barge-in / clear outgoing audio queue here
-                    # asyncio.create_task(on_speech_start(key))
+                    if ws_bot_client is None:
+                        await connect_bot_websocket()
+                    external_media_port = rinfo[1]
+                    talk_start_event = {'event':'talk_start','talk_start':{'accountSid':'1234','streamSid':'','callSid':'','from':'','to':'','external_media_port':external_media_port},'streamSid':''}
+                    try:
+                        await ws_bot_client.send(json.dumps(talk_start_event))
+                    except websockets.exceptions.ConnectionClosed:
+                        await connect_bot_websocket()
+                        await ws_bot_client.send(json.dumps(talk_start_event))
 
                 elif "end" in speech_event:
                     state["is_speaking"] = False
                     logger.info("[%s] Human speech ENDED", key)
-                    # Trigger end-of-utterance processing here
-                    # asyncio.create_task(on_speech_end(key))
+                    if ws_bot_client is None:
+                        await connect_bot_websocket()
+                    external_media_port = rinfo[1]
+                    talk_end_event = {'event':'talk_end','talk_end':{'accountSid':'1234','streamSid':'','callSid':'','from':'','to':'','external_media_port':external_media_port},'streamSid':''}
+                    try:
+                        await ws_bot_client.send(json.dumps(talk_end_event))
+                    except websockets.exceptions.ConnectionClosed:
+                        await connect_bot_websocket()
+                        await ws_bot_client.send(json.dumps(talk_end_event))
         
-        asyncio.create_task(process_stream_data(key,rtp_payload))
+        if state["is_speaking"]:
+            #logger.info("SENDING RTP PAYLOAD---")
+            asyncio.create_task(process_stream_data(key,rtp_payload))
 
 async def process_stream_data(key,rtp_payload):
     try:
@@ -190,8 +208,6 @@ async def process_stream_data(key,rtp_payload):
 
 async def ari_events(user,password,app):
     # Websocket connection to ARI App
-    #url = "ws://localhost:8088/ari/events?api_key=asterisk:asterisk&app=hello-world"
-    #url = "ws://localhost:8088/ari/events?api_key="+user+":"+password+"&app="+app
     url = "ws://"+cfg.ASTERISK_SERVER+":"+cfg.ASTERISK_PORT+"/ari/events?api_key="+user+":"+password+"&app="+app
     async with websockets.connect(url) as ws:
         unique_id = str(uuid.uuid4())
@@ -223,7 +239,7 @@ async def ari_events(user,password,app):
                     external_media_channels[incoming_sip_channel_id] = {"channel_id": external_media_channelid,"port": port}
 
                     # Setting callid and port mapping
-                    r = redis.Redis(host='localhost', port=6379, db=0)
+                    r = redis.Redis(host=cfg.REDIS_HOST, port=cfg.REDIS_PORT, db=0)
                     call_data = {"call_id": incoming_sip_channel_id,"caller_number": caller_number,"did_number": did_number,"external_media_port":port}
                     r.hset("port:"+str(port), mapping=call_data)
                     
@@ -234,54 +250,6 @@ async def ari_events(user,password,app):
                     ari.add_channel_in_bridge(bridge_id,external_media_channelid)
                     # set here your welcome prompt
                     ari.play_prompt(incoming_sip_channel_id,prompt_path+'welcome_grains')
-            
-            elif(event_type=='ChannelDtmfReceived'):
-                channelid = msg['channel']['id']
-                digit = msg['digit']
-                if(digit=='1'):
-                    ari.continue_in_dialplan(channelid)
-                else:
-                    ari.play_dtmf(channelid,digit)
-
-            elif(event_type=='PlaybackStarted'):
-                playback_id = msg['playback']['id']
-                playback_channel_id = msg['playback']['target_uri'].split(':')[-1]
-                # store playbackid in dictionary
-                channel_playbacks[playback_channel_id] = playback_id
-
-            elif(event_type=='ChannelTalkingStarted'):
-                playback_channel_id = msg['channel']['id']
-                
-                if playback_channel_id in channel_playbacks:
-                    playback_id = channel_playbacks.get(playback_channel_id)
-                    del channel_playbacks[playback_channel_id]
-                    # interrupt handling
-                    ari.stop_prompt(playback_id)
-                    
-                if ws_bot_client is None:
-                    await connect_bot_websocket()
-                media_info = external_media_channels.get(playback_channel_id)
-                external_media_port = media_info["port"]
-                talk_start_event = {'event':'talk_start','talk_start':{'accountSid':'1234','streamSid':'','callSid':playback_channel_id,'from':'','to':'','external_media_port':external_media_port},'streamSid':''}
-                try:
-                    await ws_bot_client.send(json.dumps(talk_start_event))
-                except websockets.exceptions.ConnectionClosed:
-                    await connect_bot_websocket()
-                    await ws_bot_client.send(json.dumps(talk_start_event))
-
-                #ari.add_channel_in_bridge(bridge_id,incoming_sip_channel_id)
-            elif(event_type=='ChannelTalkingFinished'):
-                talk_end_channel_id = msg['channel']['id']
-                #ari.remove_channel_from_bridge(bridge_id,incoming_sip_channel_id)
-                #ari.play_music_on_hold(incoming_sip_channel_id,"default")
-                media_info = external_media_channels.get(talk_end_channel_id)
-                external_media_port = media_info["port"]
-                talk_end_event = {'event':'talk_end','talk_end':{'accountSid':'1234','streamSid':'','callSid':talk_end_channel_id,'from':'','to':'','external_media_port':external_media_port},'streamSid':''}
-                await ws_bot_client.send(json.dumps(talk_end_event))
-                #random_filler_prompt = random.choice(filler_prompts)
-                #time.sleep(2)
-                # play random filler prompt here
-                #ari.play_prompt(talk_end_channel_id,prompt_path+random_filler_prompt)
                 
             elif(event_type=='StasisEnd'):
                 call_id = msg['channel']['id']
@@ -304,7 +272,6 @@ async def ari_events(user,password,app):
 
                 if channel_name=='PJSIP':
                     stop_event = {'event':'stop','sequenceNumber': 2,'stop':{'callSid':call_id,'reason':'call_disconnected','external_media_ip':cfg.ASTERISK_SERVER_IP},'streamSid':''}
-                    #await ws_bot_client.send(json.dumps(stop_event))
                     if ws_bot_client is None:
                         await connect_bot_websocket()
                     try:
@@ -324,10 +291,7 @@ async def ari_events(user,password,app):
                         os.remove("/tmp/"+call_id+"_tts_new.raw")
 
 
-#asyncio.get_event_loop().run_until_complete(ari_events(cf.USER,cf.PASS,cf.APP))
 async def main():
-    #await connect_bot_websocket()
-    
     #bot_listener_task = asyncio.create_task(listen_to_bot_message(ws_bot_client))
     udp_task = asyncio.create_task(udp_server())
     ari_task = asyncio.create_task(ari_events(user=cfg.ARI_USER, password=cfg.ARI_PASS, app=cfg.APP))
