@@ -93,6 +93,22 @@ async def connect_bot_websocket():
         logger.info("BOT SERVER CONNECTED")
     except Exception as e:
         logger.exception("WEBSOCKET CONNECTION ERROR | error: %s", e)
+        
+async def listen_to_bot_message(websocket):
+    try:
+        while True:
+            message = await websocket.recv()
+            message = json.loads(message)
+            event = message['event']
+            
+            if event=='handoff':
+                call_id = message['handoff']['callSid']
+                handoff_to = message['handoff']['handoff_to']
+                logger.info("HANDOFF EVENT RECEIVED FOR CALLID %s", call_id)
+                ari.set_channel_variable(call_id,"handoff_to",handoff_to)
+                ari.continue_in_dialplan(call_id)
+    except websockets.exceptions.ConnectionClosed:
+        print("Connection closed")
 
 # UDP RTP Server handler
 async def udp_server(host=cfg.RTP_SERVER, port=cfg.RTP_PORT):
@@ -197,7 +213,7 @@ async def process_stream_data(key,rtp_payload):
 
             # connecting to Bot websocket server on call start
             await connect_bot_websocket()
-            #bot_listener_task = asyncio.create_task(listen_to_bot_message(ws_bot_client))
+            bot_listener_task = asyncio.create_task(listen_to_bot_message(ws_bot_client))
 
             if ws_bot_client:
                 await ws_bot_client.send(json.dumps(start_event))
@@ -248,8 +264,23 @@ async def ari_events(user,password,app):
                     bridges[incoming_sip_channel_id] = bridge_id
                     ari.add_channel_in_bridge(bridge_id,incoming_sip_channel_id)
                     ari.add_channel_in_bridge(bridge_id,external_media_channelid)
+                    
                     # set here your welcome prompt
-                    ari.play_prompt(incoming_sip_channel_id,prompt_path+'welcome_grains')
+                    #ari.play_prompt(incoming_sip_channel_id,prompt_path+'welcome_grains')
+                    #ari.play_prompt_on_bridge(bridge_id,prompt_path+'welcome_grains')
+                    
+                    #streaming welcome message - sending stasis_start event to Bot - Bot can stream welcome message
+                    stasis_start_event = {'event':'stasis_start','sequenceNumber':1,'stasis_start':{'accountSid':'1234','streamSid':'','callSid':'','from':caller_number,'to':did_number,'external_media_port':port,'external_media_ip':cfg.ASTERISK_SERVER_IP,'mediaFormat':{'encoding':'audio/x-mulaw','sampleRate': 8000,'bitRate': 64, 'bitDepth':8}},'streamSid':''}
+                    if ws_bot_client is None:
+                        await connect_bot_websocket()
+                    try:
+                        #logger.info("SENDING STASIS START EVENT TO BOT")
+                        await ws_bot_client.send(json.dumps(stasis_start_event))
+                        #logger.info("SENT STASIS START EVENT TO BOT")
+                    except websockets.exceptions.ConnectionClosed:
+                        logger.info("RECONNECTING AFTER CLOSE")
+                        await connect_bot_websocket()
+                        await ws_bot_client.send(json.dumps(stasis_start_event))
                 
             elif(event_type=='StasisEnd'):
                 call_id = msg['channel']['id']

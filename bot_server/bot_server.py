@@ -23,6 +23,7 @@ import time
 import uuid
 import json
 import qrcode
+from websocket_manager import ws_manager
 import logging
 logging.basicConfig(
     level=logging.INFO,
@@ -90,7 +91,7 @@ log_before_model = hook.log_before_model
 log_after_model = hook.log_after_model
 
 #get your tools for app
-tools = [tool.send_quotation]
+tools = [tool.send_quotation,tool.handoff]
 
 store = InMemoryStore()
 
@@ -292,12 +293,14 @@ async def call_agent(query, external_media_port,external_media_ip):
     user_id = "Prahi"
     contact_name = user_details[external_media_port]["contact_name"]
     phone = user_details[external_media_port]["caller_number"]
+    ws_manager = user_details[external_media_port]["ws_manager"]
+    handoff_to = "101"
     account_id = "asdafsdfs"
 
     async for event in agent_pass_booking.astream_events(
     {"messages": [HumanMessage(content=query)]},
     {
-        "configurable": {"thread_id": thread_id,"user_id": user_id,"user_name": contact_name,"phone": phone,"account_id": account_id,"caller_number":caller_number}
+        "configurable": {"thread_id": thread_id,"call_id":call_id,"user_id": user_id,"user_name": contact_name,"phone": phone,"account_id": account_id,"caller_number":caller_number,"ws_manager":ws_manager,"handoff_to":handoff_to}
     },
     context=context_schema(user_name=contact_name),
     version="v2"
@@ -530,19 +533,25 @@ async def handle_voice_stream(websocket):
         async for message in websocket:
             message = json.loads(message)
             event = message['event']
-            if event=='start':
+            if event=='stasis_start':
+                #logger.info("STASIS START")
+                external_media_port = int(message['stasis_start']['external_media_port'])
+                external_media_ip = message['stasis_start']['external_media_ip']
+                start_tts(TTS_VOICE, "નમસ્કાર, અન્નપૂર્ણા ટ્રેડર્સમાં આપનું સ્વાગત છે. અમારી પાસે શરબતી ઘઉં, બાસમતી ચોખા, બાજરી અને રાગી ઉપલબ્ધ છે. કૃપા કરીને તમારી જરૂરિયાત જણાવો, હું તમને તરત જ ભાવ (ક્વોટેશન) આપી દઈશ.", external_media_port,external_media_ip)
+            elif event=='start':
                 call_id = message['start']['callSid']
                 stream_id = message['start']['streamSid']
                 caller_number = message['start']['from']
                 did_number = message['start']['to']
                 external_media_port = int(message['start']['external_media_port'])
                 external_media_ip = message['start']['external_media_ip']
+                ws_manager.register(call_id, websocket)
                 if caller_number=="101":
                     contact_name = "Prahi"
                 else:
                     contact_name = "Dear,"
                 logger.info("CALL STARTED | call_id: %s | caller_number: %s | did_number: %s | contact_name: %s",call_id,caller_number,did_number,contact_name,)
-                user_details[external_media_port] = {"call_id":call_id,"caller_number":caller_number,"did_number":did_number,"contact_name":contact_name}
+                user_details[external_media_port] = {"call_id":call_id,"caller_number":caller_number,"did_number":did_number,"contact_name":contact_name,"ws_manager":ws_manager}
                 
                 #create queue for STT - write audio to the queue
                 stt_queues[external_media_port] = asyncio.Queue()
@@ -582,6 +591,8 @@ async def handle_voice_stream(websocket):
         logger.exception("UNHANDLED SERVER ERROR | error: %s", e)
     finally:
         logger.info("CALL DISCONNECTED")
+        if call_id:
+            ws_manager.unregister(call_id)
         #await websocket.close()
 
 async def main():
