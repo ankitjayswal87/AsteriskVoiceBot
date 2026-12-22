@@ -453,7 +453,7 @@ async def call_agent(query, external_media_port,external_media_ip):
 
         if event["event"] == "on_chat_model_stream":
             chunk = event["data"]["chunk"]
-            #logger.info("LLM RESPONSE: %s",chunk)
+            logger.info("LLM RESPONSE: %s",chunk.content)
 
             if chunk.content:
                 buffer += chunk.content

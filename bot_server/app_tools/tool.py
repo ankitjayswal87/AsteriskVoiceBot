@@ -39,7 +39,7 @@ embeddings = OpenAIEmbeddings()
 #vector_data = FAISS.load_local(constant.VECTOR_DB,embeddings,allow_dangerous_deserialization=True)
 
 #send quotation
-@tool(return_direct=True)
+@tool
 def send_quotation(quotation_details:list,contact_number:str,runtime: ToolRuntime, config: RunnableConfig):
     """send quotation details here,
     quotation_details=[{"item_code":"WHEAT","quantity":"20"},{"item_code":"BASMATI","quantity":"10"},{"item_code":"BAJARI","quantity":"20"},{"item_code":"RAGI","quantity":"30"}]
