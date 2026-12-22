@@ -43,8 +43,19 @@ user_details = {} #{19450:{"phone":"9979122345","name":"abc"}}
 from dotenv import load_dotenv
 load_dotenv()
 
+#read config parameters
+HOST = cfg.BOT_SERVER
+PORT = cfg.BOT_PORT
+STT_MODEL = cfg.STT_MODEL
+TTS_MODEL = cfg.TTS_MODEL
+TTS_VOICE = cfg.TTS_VOICE
+TTS_ENGINE = cfg.TTS_ENGINE
+STT_ENGINE = cfg.STT_ENGINE
+LLM_ENGINE = cfg.LLM_ENGINE
+
 #langchain imports
 from langchain.agents import create_agent
+from langchain_sarvam import ChatSarvam
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import Tool
 from langgraph.checkpoint.memory import InMemorySaver
@@ -96,36 +107,74 @@ tools = [tool.send_quotation,tool.handoff]
 
 store = InMemoryStore()
 
+# Ensure SARVAM_API_KEY is loaded in your environment
+sarvam_model = ChatSarvam(
+    model="sarvam-105b-conversations",  # Use "sarvam-105b-conversations" for lower-latency voice/chat turns
+    temperature=0.2,
+    max_tokens=1024,      # Prevents silent truncation
+)
+
+# Optional: use a faster/cheaper model for background summarization
+summary_model = ChatSarvam(
+    model="sarvam-105b-conversations",
+    temperature=0.0,
+    max_tokens=512,
+)
+
 #create your agent here
-agent_pass_booking = create_agent(
-    model=constant.MODEL,
+if LLM_ENGINE=="sarvam":
+    logger.info("CREATING SARVAM AGENT---")
+    agent_pass_booking = create_agent(
+    model=sarvam_model,
     tools=tools,
     store=store,
-    #system_prompt=system_prompt,
+    # system_prompt=system_prompt,
     checkpointer=InMemorySaver(),
-    #state_schema=state_schema,
+    # state_schema=state_schema,
     context_schema=context_schema,
     middleware=[
         dynamic_system_prompt_estimate,
         log_before_model,
         log_after_model,
         SummarizationMiddleware(
-            model=constant.MODEL,
-            trigger=("messages",constant.TRIGGER_MESSAGE_COUNT),
-            keep=("messages",constant.KEEP_MESSAGE_COUNT)
+            model=summary_model,
+            trigger=("messages", constant.TRIGGER_MESSAGE_COUNT),
+            keep=("messages", constant.KEEP_MESSAGE_COUNT),
+        ),
+    ],
+)
+elif LLM_ENGINE=="openai":
+    logger.info("CREATING OPENAI AGENT---")
+    agent_pass_booking = create_agent(
+        model=constant.MODEL,
+        tools=tools,
+        store=store,
+        #system_prompt=system_prompt,
+        checkpointer=InMemorySaver(),
+        #state_schema=state_schema,
+        context_schema=context_schema,
+        middleware=[
+            dynamic_system_prompt_estimate,
+            log_before_model,
+            log_after_model,
+            SummarizationMiddleware(
+                model=constant.MODEL,
+                trigger=("messages",constant.TRIGGER_MESSAGE_COUNT),
+                keep=("messages",constant.KEEP_MESSAGE_COUNT)
+            )
+        ]
         )
-    ]
-    )
 
 
-#read config parameters
-HOST = cfg.BOT_SERVER
-PORT = cfg.BOT_PORT
-STT_MODEL = cfg.STT_MODEL
-TTS_MODEL = cfg.TTS_MODEL
-TTS_VOICE = cfg.TTS_VOICE
-TTS_ENGINE = cfg.TTS_ENGINE
-STT_ENGINE = cfg.STT_ENGINE
+# #read config parameters
+# HOST = cfg.BOT_SERVER
+# PORT = cfg.BOT_PORT
+# STT_MODEL = cfg.STT_MODEL
+# TTS_MODEL = cfg.TTS_MODEL
+# TTS_VOICE = cfg.TTS_VOICE
+# TTS_ENGINE = cfg.TTS_ENGINE
+# STT_ENGINE = cfg.STT_ENGINE
+# LLM_ENGINE = cfg.LLM_ENGINE
 
 #deepgram api key
 DEEPGRAM_API_KEY = os.getenv("DEEPGRAM_API_KEY")
@@ -404,6 +453,7 @@ async def call_agent(query, external_media_port,external_media_ip):
 
         if event["event"] == "on_chat_model_stream":
             chunk = event["data"]["chunk"]
+            #logger.info("LLM RESPONSE: %s",chunk)
 
             if chunk.content:
                 buffer += chunk.content

@@ -17,6 +17,9 @@ TTS_ENGINE = os.getenv(
 STT_ENGINE = os.getenv(
     "STT_ENGINE", "sarvam"
 )  # selecting tts engine 'sarvam','openai'
+LLM_ENGINE = os.getenv(
+    "LLM_ENGINE", "sarvam"
+)  # selecting tts engine 'sarvam','openai'
 SARVAM_API_KEY = os.getenv("SARVAM_API_KEY","")
 DEEPGRAM_API_KEY = os.getenv("DEEPGRAM_API_KEY","")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY","")
