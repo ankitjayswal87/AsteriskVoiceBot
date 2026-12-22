@@ -18,6 +18,7 @@ import soxr
 import audioop
 import g711
 from openai import AsyncOpenAI
+from sarvamai import AsyncSarvamAI, RealtimeAudioInput, RealtimeEnd
 import redis
 import time
 import uuid
@@ -124,6 +125,7 @@ STT_MODEL = cfg.STT_MODEL
 TTS_MODEL = cfg.TTS_MODEL
 TTS_VOICE = cfg.TTS_VOICE
 TTS_ENGINE = cfg.TTS_ENGINE
+STT_ENGINE = cfg.STT_ENGINE
 
 #deepgram api key
 DEEPGRAM_API_KEY = os.getenv("DEEPGRAM_API_KEY")
@@ -138,65 +140,159 @@ prompt_path = os.path.join(current_dir, "..", "prompts/")
 r = redis.Redis(host=cfg.REDIS_HOST, port=cfg.REDIS_PORT, db=0)
 
 client_stt = AsyncOpenAI()
+sarvam_client = AsyncSarvamAI(api_subscription_key=SARVAM_API_KEY)
 
-async def stt_worker(external_media_port,external_media_ip):
+async def stt_worker(external_media_port, external_media_ip):
+    if STT_ENGINE=="sarvam":
+        queue = stt_queues[external_media_port]
+        
+        async with sarvam_client.speech_to_text_realtime_streaming.connect(
+            model="saaras:v4",
+            language_code="gu-IN",
+            stream_type="fast",
+            encoding="mulaw",
+            sample_rate=8000,
+            endpointing="vad",
+            silence_duration_ms=500,
+            min_speech_duration_ms=200
+        ) as conn:
 
-    queue = stt_queues[external_media_port]
+            logger.info("Sarvam STT connected for port %s",external_media_port)
 
-    async with client_stt.realtime.connect(model=STT_MODEL) as conn:
+            async def receiver():
+                try:
+                    async for event in conn:
+                        if event.event == "transcript.partial":
+                            logger.info("PARTIAL: %s",event.text)
+                        elif event.event == "transcript.final":
+                            transcript = event.text
+                            logger.info("FINAL: %s",transcript)
 
-        await conn.session.update(
-            session={
-                "type": "realtime",
-                "audio": {
-                    "input": {
-                        "format": {
-                            "type": "audio/pcmu"
-                        },
-                        "transcription": {
-                            "model": "gpt-4o-mini-transcribe",
-                            "language": "gu"
-                        },
-                        "turn_detection": {
-                            "type": "server_vad"
+                            if transcript and transcript.strip():
+                                logger.info("GOING FOR LLM QUERY---")
+                                asyncio.create_task(llm_query(transcript,external_media_port,external_media_ip))
+
+                        elif event.event == "vad.speech_start":
+                            logger.info("Speech started")
+
+                        elif event.event == "vad.speech_end":
+                            logger.info("Speech ended")
+
+                        elif event.event == "error":
+                            logger.error("SARVAM ERROR: %s | %s",event.code,event.message)
+
+                            if event.is_fatal:
+                                break
+
+                        elif event.event == "session.end":
+                            logger.info("Sarvam STT session ended")
+                            break
+
+                except asyncio.CancelledError:
+                    raise
+
+                except Exception:
+                    logger.exception("Sarvam STT receiver error")
+
+            recv_task = asyncio.create_task(receiver())
+            try:
+                while True:
+                    audio = await queue.get()
+                    if audio is None:
+                        queue.task_done()
+                        logger.info("STOPPING STT WORKER")
+                        break
+
+                    try:
+                        await conn.send_realtime_audio_input(
+                            RealtimeAudioInput(
+                                audio=base64.b64encode(audio).decode("utf-8")
+                            )
+                        )
+                    finally:
+                        queue.task_done()
+
+                # End the streaming session gracefully
+                await conn.send_realtime_end(RealtimeEnd())
+                #logger.info("ENDING STT REALTIME SESSION---")
+
+                # Wait for the final events and session.end
+                await recv_task
+
+            except asyncio.CancelledError:
+                raise
+
+            except Exception:
+                logger.exception("Sarvam STT worker failed for port %s",external_media_port)
+
+            finally:
+                if not recv_task.done():
+                    recv_task.cancel()
+                    try:
+                        await recv_task
+                    except asyncio.CancelledError:
+                        pass
+
+                logger.info("Sarvam STT worker stopped for port %s",external_media_port)
+                
+    elif STT_ENGINE=="openai":
+        queue = stt_queues[external_media_port]
+        
+        async with client_stt.realtime.connect(model=STT_MODEL) as conn:
+        
+                await conn.session.update(
+                    session={
+                        "type": "realtime",
+                        "audio": {
+                            "input": {
+                                "format": {
+                                    "type": "audio/pcmu"
+                                },
+                                "transcription": {
+                                    "model": "gpt-4o-mini-transcribe",
+                                    "language": "gu"
+                                },
+                                "turn_detection": {
+                                    "type": "server_vad"
+                                }
+                            }
                         }
                     }
-                }
-            }
-        )
-
-        async def receiver():
-            async for event in conn:
-
-                if event.type == "conversation.item.input_audio_transcription.delta":
-                    logger.info("PARTIAL: %s", event.delta)
-                elif event.type == "conversation.item.input_audio_transcription.completed":
-                    logger.info("FINAL: %s", event.transcript)
-                    transcript = event.transcript
-                    if isinstance(transcript, bytes):
-                        transcript = transcript.decode("utf-8")
-
-                    if transcript:
-                        asyncio.create_task(llm_query(transcript, external_media_port,external_media_ip))
-                    # else:
-                    #     start_tts(TTS_VOICE, "kindly speak in detail so I can understand, can you please repeat, I can understand English, Hindi and Gujarati languages.", external_media_port,external_media_ip)
-
-                elif event.type == "error":
-                    logger.error("ERROR EVENT: %s", event)
-
-        recv_task = asyncio.create_task(receiver())
-
-        try:
-            while True:
-                audio = await queue.get()
-                if audio is None:
-                    break
-
-                await conn.input_audio_buffer.append(audio=base64.b64encode(audio).decode("ascii"))
-                queue.task_done()
-        finally:
-            await conn.input_audio_buffer.commit()
-            recv_task.cancel()
+                )
+        
+                async def receiver():
+                    async for event in conn:
+        
+                        if event.type == "conversation.item.input_audio_transcription.delta":
+                            logger.info("PARTIAL OPENAI: %s", event.delta)
+                        elif event.type == "conversation.item.input_audio_transcription.completed":
+                            logger.info("FINAL OPENAI: %s", event.transcript)
+                            transcript = event.transcript
+                            if isinstance(transcript, bytes):
+                                transcript = transcript.decode("utf-8")
+        
+                            if transcript:
+                                asyncio.create_task(llm_query(transcript, external_media_port,external_media_ip))
+                            # else:
+                            #     start_tts(TTS_VOICE, "kindly speak in detail so I can understand, can you please repeat, I can understand English, Hindi and Gujarati languages.", external_media_port,external_media_ip)
+        
+                        elif event.type == "error":
+                            logger.error("ERROR EVENT: %s", event)
+        
+                recv_task = asyncio.create_task(receiver())
+        
+                try:
+                    while True:
+                        audio = await queue.get()
+                        if audio is None:
+                            logger.info("STOPPING STT WORKER")
+                            break
+        
+                        await conn.input_audio_buffer.append(audio=base64.b64encode(audio).decode("ascii"))
+                        queue.task_done()
+                finally:
+                    await conn.input_audio_buffer.commit()
+                    recv_task.cancel()
 
 def rtp_worker(external_media_port,external_media_ip):
     q = ulaw_queues[external_media_port]
@@ -578,6 +674,8 @@ async def handle_voice_stream(websocket):
                 call_id = message['stop']['callSid']
                 #await websocket.close()
                 logger.info("CALL STOPPED | call_id: %s", call_id)
+                if external_media_port in stt_queues:
+                    await stt_queues[external_media_port].put(None)
                 if external_media_port in ulaw_queues:
                     ulaw_queues[external_media_port].put(None)
 

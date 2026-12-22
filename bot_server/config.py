@@ -14,6 +14,9 @@ REDIS_PORT = int(os.getenv("REDIS_PORT", 6379))
 TTS_ENGINE = os.getenv(
     "TTS_ENGINE", "sarvam"
 )  # selecting tts engine 'sarvam','deepgram','openai'
+STT_ENGINE = os.getenv(
+    "STT_ENGINE", "sarvam"
+)  # selecting tts engine 'sarvam','openai'
 SARVAM_API_KEY = os.getenv("SARVAM_API_KEY","")
 DEEPGRAM_API_KEY = os.getenv("DEEPGRAM_API_KEY","")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY","")
