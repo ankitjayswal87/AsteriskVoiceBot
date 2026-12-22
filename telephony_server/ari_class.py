@@ -31,6 +31,17 @@ class ARIClass:
         response = json.loads(response.text)
         return response
         #print(response.text)
+        
+    # This function plays the given prompt on a bridge
+    def play_prompt_on_bridge(self, bridge_id, prompt):
+        import requests
+        import json
+        url = "http://" + cfg.ASTERISK_SERVER + ":" + cfg.ASTERISK_PORT + "/ari/bridges/" + bridge_id + "/play?media=sound:" + prompt
+        payload = {}
+        headers = {'Authorization': 'Basic YXN0ZXJpc2s6YXN0ZXJpc2s='}
+        response = requests.request("POST", url, headers=headers, data=payload)
+        return json.loads(response.text)
+
 
     def stop_prompt(self,playback_id):
         #Play the prompt on Stasis Start event
@@ -167,6 +178,17 @@ class ARIClass:
         #print("PORT:"+str(port))
         return response
 
+    def set_channel_variable(self, channelid, variable_name, value):
+        import requests
+        url = f"http://{cfg.ASTERISK_SERVER}:{cfg.ASTERISK_PORT}/ari/channels/{channelid}/variable"
+        params = {"variable": str(variable_name),"value": str(value)}
+        headers = {"Authorization": "Basic YXN0ZXJpc2s6YXN0ZXJpc2s="}
+        response = requests.post(url, headers=headers, params=params)
+        
+        # Asterisk ARI returns 204 No Content on success
+        return response.status_code == 204
+
+    
     def get_channel_variable(self,channelid,variable_name):
         import requests
         import json

@@ -2,6 +2,9 @@ import time
 import random
 import json
 from datetime import datetime, date, timedelta
+# from langchain_core.tools import InjectedToolArg
+# from typing import Annotated
+from websocket_manager import ws_manager
 import logging
 logger = logging.getLogger(__name__)
 
@@ -42,9 +45,30 @@ def send_quotation(quotation_details:list,contact_number:str,runtime: ToolRuntim
     quotation_details=[{"item_code":"WHEAT","quantity":"20"},{"item_code":"BASMATI","quantity":"10"},{"item_code":"BAJARI","quantity":"20"},{"item_code":"RAGI","quantity":"30"}]
     contact_number=9979274568
     """
+    user_name = config.get("configurable", {}).get("user_name")
     caller_number = config.get("configurable", {}).get("caller_number")
     logger.info("QUOTATION DETAILS: %s",quotation_details)
     logger.info("USE THESE DETAILS FOR SENDING QUOTATION ON WHATSAPP NUMBER: %s",caller_number)
+    return f"{user_name}, ક્વોટેશન તમારા નંબર પર સફળતાપૂર્વક મોકલી દેવામાં આવ્યું છે"
+
+@tool
+async def handoff(runtime: ToolRuntime, config: RunnableConfig):
+    """Call this function to handoff call from Bot to Human agent"""
+    call_id = config.get("configurable", {}).get("call_id")
+    handoff_to = config.get("configurable", {}).get("handoff_to")
+    ws_manager = config.get("configurable", {}).get("ws_manager")
+    logger.info("HANDOFF CALL TO NUMBER: %s",handoff_to)
+    handoff_event = {'event':'handoff','sequenceNumber': 2,'handoff':{'callSid':call_id,'reason':'','external_media_port':'','handoff_to':handoff_to},'streamSid':''}
+    try:
+        success = await ws_manager.send(call_id,json.dumps(handoff_event))
+        if success:
+            logger.info("HANDOFF EVENT SENT SUCCESSFULLY")
+            return "Call transfer initiated successfully."
+    except Exception as e:
+        logger.exception("UNHANDLED TOOL ERROR | error: %s", e)
+
+    logger.error("WebSocket connection not found for call: %s", call_id)
+    return "Unable to initiate handoff. WebSocket connection not found."
 
 #verify the ticket details and confirm with user
 @tool(return_direct=True)
