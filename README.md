@@ -1,6 +1,6 @@
 # Introduction
 
-This is a voice bot solution which works with ARI interface, that can help you to build Voice Assistants. I have used OPENAI to perform STT, LLM and TTS, you can use any other provider as well as per your need by modifying required code. Setting up RAG LLM query is not covered here, you can use your own logic or api there. Here I assume that basic ARI is enabled on your Asterisk server and it has ARI user:password as asterisk:asterisk.
+This is a voice bot solution which works with Asterisk ARI interface, that can help you to build Voice Assistants. I have used OPENAI to perform STT, LLM and TTS, you can use any other provider as well as per your need by modifying required code. Setting up RAG LLM query is not covered here, you can use your own logic or api there. Here I assume that basic ARI is enabled on your Asterisk server and it has ARI user:password as asterisk:asterisk.
 
 # Asterisk Configuration
 
