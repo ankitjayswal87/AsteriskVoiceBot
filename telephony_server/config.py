@@ -1,15 +1,27 @@
-USER = 'asterisk' #ARI username
-PASS = 'asterisk' #ARI password
-APP = 'voicebot-app' #ARI Application name similar to Stasis dialplan application name
-BOT_URL = 'ws://127.0.0.1:8080' #Bot url to connect and send streaming events on it
-RTP_SERVER = '0.0.0.0' #Listening media stream on this server
-RTP_PORT = 6000 #Port of media server
-ASTERISK_SERVER = 'localhost'
-ASTERISK_PORT = '8088'
-EXTERNAL_APP_SERVER = '127.0.0.1' # 13.233.208.0 this is IP of server where your code is placed
-CODEC = 'ulaw' #codec for streaming
-REDIS_HOST = 'localhost' #Redis server
-REDIS_PORT = 6379 #Redis port
-EN_FILLER_ARRAY = ["okay_fine_new","checking_that_for_new"]
-HI_FILLER_ARRAY = ["wait_a_moment_hindi_new", "give_me_moment_hindi_new"]
-GU_FILLER_ARRAY = ["give_me_sec_gujarati_new","give_me_some_time_gujarati_new"]
+import os
+
+ARI_USER = os.getenv("ARI_USER", "asterisk")  # ARI username
+ARI_PASS = os.getenv("ARI_PASS", "asterisk")  # ARI password
+APP = os.getenv(
+    "APP", "voicebot-app"
+)  # ARI Application name similar to Stasis dialplan application name
+BOT_URL = os.getenv(
+    "BOT_URL", "ws://127.0.0.1:8080"
+)  # Bot url to connect and send streaming events on it
+RTP_SERVER = os.getenv(
+    "RTP_SERVER", "0.0.0.0"
+)  # Listening media stream on this server
+RTP_PORT = int(os.getenv("RTP_PORT", 6000))  # Port of media server
+ASTERISK_SERVER = os.getenv(
+    "ASTERISK_SERVER", "localhost"
+)  # ARI app listening on this
+ASTERISK_PORT = os.getenv("ASTERISK_PORT", "8088")
+ASTERISK_SERVER_IP = os.getenv(
+    "ASTERISK_SERVER_IP", "127.0.0.1"
+)  # This is the IP published in events to Bot so Bot can post tts to this ip
+EXTERNAL_APP_SERVER = os.getenv(
+    "EXTERNAL_APP_SERVER", "127.0.0.1"
+)  # Here at this IP external media channel is created
+CODEC = os.getenv("CODEC", "ulaw")  # codec for streaming
+REDIS_HOST = os.getenv("REDIS_HOST", "localhost")  # Redis server
+REDIS_PORT = int(os.getenv("REDIS_PORT", 6379))  # Redis port
