@@ -5,44 +5,62 @@ import audioop
 
 class RTPStreamer:
 
+    PACKET_SIZE = 160
+    PACKET_INTERVAL = 0.020  # 20 ms
+
     def __init__(self, sock, ip, port):
+
         self.sock = sock
         self.ip = ip
         self.port = port
 
-        self.seq = random.randint(0,65535)
-        self.timestamp = random.randint(0,0xffffffff)
-        self.ssrc = random.randint(1,0xffffffff)
+        self.seq = random.randint(0, 65535)
+        self.timestamp = random.randint(0, 0xffffffff)
+        self.ssrc = random.randint(1, 0xffffffff)
 
-        self.start = time.monotonic()
-        self.packet_count = 0
-        
+        self.next_send_at = None
+
     def send_ulaw(self, ulaw):
-        payload = ulaw
 
-        if len(payload) < 160:
-            payload += b'\xff' * (160-len(payload))
+        if len(ulaw) < self.PACKET_SIZE:
+            ulaw += b'\xff' * (self.PACKET_SIZE - len(ulaw))
 
-        header = struct.pack(
-                "!BBHII",
-                0x80,
-                0,
-                self.seq,
-                self.timestamp,
-                self.ssrc,
-            )
+        elif len(ulaw) > self.PACKET_SIZE:
+            raise ValueError("RTP payload must be exactly 160 bytes")
 
-        self.sock.sendto(header + payload, (self.ip, self.port))
+        now = time.monotonic()
 
-        self.seq = (self.seq + 1) & 0xffff
-        self.timestamp += 160
+        # First packet or queue starvation: reset RTP pacing
+        if (
+            self.next_send_at is None
+            or now - self.next_send_at > 0.040
+        ):
+            self.next_send_at = now
 
-        self.packet_count += 1
+        # Wait for the correct RTP transmission time
+        delay = self.next_send_at - now
 
-        next_time = self.start + self.packet_count * 0.02
-        delay = next_time - time.monotonic()
         if delay > 0:
             time.sleep(delay)
+
+        header = struct.pack(
+            "!BBHII",
+            0x80,
+            0,
+            self.seq,
+            self.timestamp,
+            self.ssrc
+        )
+
+        self.sock.sendto(
+            header + ulaw,
+            (self.ip, self.port)
+        )
+
+        self.seq = (self.seq + 1) & 0xffff
+        self.timestamp = (self.timestamp + 160) & 0xffffffff
+
+        self.next_send_at += self.PACKET_INTERVAL
         
     # def send_ulaw(self, ulaw):
     #     while len(ulaw):
