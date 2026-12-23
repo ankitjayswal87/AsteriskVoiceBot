@@ -1,13 +1,13 @@
 import asyncio
 import socket
-import subprocess
+#import subprocess
 import websockets
 import json
-from datetime import datetime
+#from datetime import datetime
 import base64
 import os
 import requests
-import langid
+#import langid
 from openai import OpenAI
 import config as cfg
 import library
@@ -15,13 +15,13 @@ import threading
 import queue
 import numpy as np
 import soxr
-import audioop
+#import audioop
 import g711
 from openai import AsyncOpenAI
 from sarvamai import AsyncSarvamAI, RealtimeAudioInput, RealtimeEnd
 import redis
-import time
-import uuid
+#import time
+#import uuid
 import json
 import qrcode
 from websocket_manager import ws_manager
@@ -56,10 +56,12 @@ LLM_ENGINE = cfg.LLM_ENGINE
 #langchain imports
 from langchain.agents import create_agent
 from langchain_sarvam import ChatSarvam
-from langchain_core.messages import HumanMessage, SystemMessage
+#from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import HumanMessage
 from langchain_core.tools import Tool
 from langgraph.checkpoint.memory import InMemorySaver
-from langchain.agents.middleware import dynamic_prompt, ModelRequest, before_model, after_model, SummarizationMiddleware
+#from langchain.agents.middleware import dynamic_prompt, ModelRequest, before_model, after_model, SummarizationMiddleware
+from langchain.agents.middleware import SummarizationMiddleware
 from langgraph.store.memory import InMemoryStore
 
 #internal imports for LLM
@@ -71,7 +73,7 @@ from agent_contexts import agent_context
 from hooks import hook
 from whatsapp import send_message
 from db_operations import pass_booking
-from helper_functions import helper
+#from helper_functions import helper
 
 import mysql.connector
 conn = mysql.connector.connect(
@@ -90,7 +92,7 @@ def generate_booking_qr(booking_id):
     return filename
 
 #get your agent state_schema here
-state_schema = agent_state.CustomState
+#state_schema = agent_state.CustomState
 
 #get your agent context_schema here
 context_schema = agent_context.Context
@@ -164,17 +166,6 @@ elif LLM_ENGINE=="openai":
             )
         ]
         )
-
-
-# #read config parameters
-# HOST = cfg.BOT_SERVER
-# PORT = cfg.BOT_PORT
-# STT_MODEL = cfg.STT_MODEL
-# TTS_MODEL = cfg.TTS_MODEL
-# TTS_VOICE = cfg.TTS_VOICE
-# TTS_ENGINE = cfg.TTS_ENGINE
-# STT_ENGINE = cfg.STT_ENGINE
-# LLM_ENGINE = cfg.LLM_ENGINE
 
 #deepgram api key
 DEEPGRAM_API_KEY = os.getenv("DEEPGRAM_API_KEY")
@@ -551,7 +542,7 @@ def text_to_speech(voice, text_data, external_media_port, external_media_ip, sto
 
                 response.raise_for_status()
 
-                for chunk in response.iter_content(chunk_size=4096):
+                for chunk in response.iter_content(chunk_size=320):
 
                     if stop_event.is_set():
                         logger.info("STOPPING SARVAM TTS")
