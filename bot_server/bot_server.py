@@ -6,6 +6,7 @@ import json
 #from datetime import datetime
 import base64
 import os
+from pathlib import Path
 import requests
 #import langid
 from openai import OpenAI
@@ -113,14 +114,14 @@ store = InMemoryStore()
 sarvam_model = ChatSarvam(
     model="sarvam-105b-conversations",  # Use "sarvam-105b-conversations" for lower-latency voice/chat turns
     temperature=0.2,
-    max_tokens=1024,      # Prevents silent truncation
+    max_tokens=256,      # Prevents silent truncation
 )
 
 # Optional: use a faster/cheaper model for background summarization
 summary_model = ChatSarvam(
     model="sarvam-105b-conversations",
     temperature=0.0,
-    max_tokens=512,
+    max_tokens=256,
 )
 
 #create your agent here
@@ -138,11 +139,11 @@ if LLM_ENGINE=="sarvam":
         dynamic_system_prompt_estimate,
         log_before_model,
         log_after_model,
-        SummarizationMiddleware(
-            model=summary_model,
-            trigger=("messages", constant.TRIGGER_MESSAGE_COUNT),
-            keep=("messages", constant.KEEP_MESSAGE_COUNT),
-        ),
+        # SummarizationMiddleware(
+        #     model=summary_model,
+        #     trigger=("messages", constant.TRIGGER_MESSAGE_COUNT),
+        #     keep=("messages", constant.KEEP_MESSAGE_COUNT),
+        # ),
     ],
 )
 elif LLM_ENGINE=="openai":
@@ -174,8 +175,10 @@ SARVAM_API_KEY= os.getenv("SARVAM_API_KEY")
 #create openai client on bot server start
 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-current_dir = os.getcwd()
-prompt_path = os.path.join(current_dir, "..", "prompts/")
+# current_dir = os.getcwd()
+# prompt_path = os.path.join(current_dir, "..", "prompts/")
+
+prompt_dir = Path(__file__).resolve().parent.parent / "prompts"
 
 r = redis.Redis(host=cfg.REDIS_HOST, port=cfg.REDIS_PORT, db=0)
 
@@ -674,7 +677,10 @@ async def handle_voice_stream(websocket):
                 #logger.info("STASIS START")
                 external_media_port = int(message['stasis_start']['external_media_port'])
                 external_media_ip = message['stasis_start']['external_media_ip']
-                start_tts(TTS_VOICE, "નમસ્કાર, અન્નપૂર્ણા ટ્રેડર્સમાં આપનું સ્વાગત છે. અમારી પાસે શરબતી ઘઉં, બાસમતી ચોખા, બાજરી અને રાગી ઉપલબ્ધ છે. કૃપા કરીને તમારી જરૂરિયાત જણાવો, હું તમને તરત જ ભાવ (ક્વોટેશન) આપી દઈશ.", external_media_port,external_media_ip)
+                streamer = library.RTPStreamer(sock,external_media_ip,external_media_port)
+                prompt_path = prompt_dir / "welcome_grains.ulaw"
+                streamer.stream_ulaw_audio(prompt_path)
+                #start_tts(TTS_VOICE, "નમસ્કાર, અન્નપૂર્ણા ટ્રેડર્સમાં આપનું સ્વાગત છે. અમારી પાસે શરબતી ઘઉં, બાસમતી ચોખા, બાજરી અને રાગી ઉપલબ્ધ છે. કૃપા કરીને તમારી જરૂરિયાત જણાવો, હું તમને તરત જ ભાવ (ક્વોટેશન) આપી દઈશ.", external_media_port,external_media_ip)
             elif event=='start':
                 call_id = message['start']['callSid']
                 stream_id = message['start']['streamSid']
