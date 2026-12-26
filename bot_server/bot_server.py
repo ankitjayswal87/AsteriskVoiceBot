@@ -679,7 +679,10 @@ async def handle_voice_stream(websocket):
                 external_media_ip = message['stasis_start']['external_media_ip']
                 streamer = library.RTPStreamer(sock,external_media_ip,external_media_port)
                 prompt_path = prompt_dir / "welcome_grains.ulaw"
-                streamer.stream_ulaw_audio(prompt_path)
+                ensure_rtp_worker(external_media_port,external_media_ip)
+                streamer.write_ulaw_audio(prompt_path,ulaw_queues[external_media_port])
+                
+                #streamer.stream_ulaw_audio(prompt_path)
                 #start_tts(TTS_VOICE, "નમસ્કાર, અન્નપૂર્ણા ટ્રેડર્સમાં આપનું સ્વાગત છે. અમારી પાસે શરબતી ઘઉં, બાસમતી ચોખા, બાજરી અને રાગી ઉપલબ્ધ છે. કૃપા કરીને તમારી જરૂરિયાત જણાવો, હું તમને તરત જ ભાવ (ક્વોટેશન) આપી દઈશ.", external_media_port,external_media_ip)
             elif event=='start':
                 call_id = message['start']['callSid']

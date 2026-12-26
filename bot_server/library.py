@@ -249,6 +249,24 @@ class RTPStreamer:
 
         #sock.close()
         print("Streaming completed successfully.")
+        
+    def write_ulaw_audio(self, file_path, queue):
+        CHUNK_SIZE = 160
+
+        with open(file_path, "rb") as f:
+            while True:
+                payload = f.read(CHUNK_SIZE)
+
+                if not payload:
+                    break
+
+                # Pad the last chunk with silence
+                if len(payload) < CHUNK_SIZE:
+                    payload += b'\xff' * (CHUNK_SIZE - len(payload))
+
+                queue.put(payload)
+
+        print(f"Audio written to queue successfully: {file_path}")
                 
 class Sampler:
     def __init__(self, input_rate, output_rate):
