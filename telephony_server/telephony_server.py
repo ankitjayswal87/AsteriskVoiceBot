@@ -302,7 +302,7 @@ async def ari_events(user,password,app):
                 # 	del external_media_channels[call_id]
 
                 if channel_name=='PJSIP':
-                    stop_event = {'event':'stop','sequenceNumber': 2,'stop':{'callSid':call_id,'reason':'call_disconnected','external_media_ip':cfg.ASTERISK_SERVER_IP},'streamSid':''}
+                    stop_event = {'event':'stop','sequenceNumber': 2,'stop':{'callSid':call_id,'reason':'call_disconnected','external_media_port':str(media_info["port"]),'external_media_ip':cfg.ASTERISK_SERVER_IP},'streamSid':''}
                     if ws_bot_client is None:
                         await connect_bot_websocket()
                     try:

@@ -719,14 +719,18 @@ async def handle_voice_stream(websocket):
                 #logger.info("TALK END RECEIVED FROM TELEPHONY: %s",external_media_port)
             elif event=='stop':
                 call_id = message['stop']['callSid']
+                external_media_port = int(message['stop']['external_media_port'])
                 #await websocket.close()
                 logger.info("CALL STOPPED | call_id: %s", call_id)
                 if external_media_port in stt_queues:
+                    logger.info("CLEARING STT QUEUE FOR CALL ID: %s",call_id)
                     await stt_queues[external_media_port].put(None)
                 if external_media_port in ulaw_queues:
+                    logger.info("CLEARING ULAW QUEUE FOR CALL ID: %s",call_id)
                     ulaw_queues[external_media_port].put(None)
 
                 if external_media_port in tts_queues:
+                    logger.info("CLEARING TTS QUEUE FOR CALL ID: %s",call_id)
                     tts_queues[external_media_port].put(None)
                     
                 logger.info("WORKERS STOPPRD | call_id: %s", call_id)
