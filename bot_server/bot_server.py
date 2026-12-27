@@ -725,18 +725,32 @@ async def handle_voice_stream(websocket):
                 external_media_port = int(message['stop']['external_media_port'])
                 #await websocket.close()
                 logger.info("CALL STOPPED | call_id: %s", call_id)
+                
+                #putting signal of exit/stop worker
                 if external_media_port in stt_queues:
-                    logger.info("CLEARING STT QUEUE FOR CALL ID: %s",call_id)
                     await stt_queues[external_media_port].put(None)
                 if external_media_port in ulaw_queues:
-                    logger.info("CLEARING ULAW QUEUE FOR CALL ID: %s",call_id)
                     ulaw_queues[external_media_port].put(None)
 
                 if external_media_port in tts_queues:
-                    logger.info("CLEARING TTS QUEUE FOR CALL ID: %s",call_id)
                     tts_queues[external_media_port].put(None)
                     
-                logger.info("WORKERS STOPPRD | call_id: %s", call_id)
+                #removing queue element from dict
+                stt_queues.pop(external_media_port, None)
+                tts_queues.pop(external_media_port, None)
+                ulaw_queues.pop(external_media_port, None)
+                
+                #removing worker element from dict
+                stt_tasks.pop(external_media_port, None)
+                tts_workers.pop(external_media_port, None)
+                rtp_workers.pop(external_media_port, None)
+
+                logger.info("STT QUEUES RUNNING: %s", len(stt_queues))
+                logger.info("TTS QUEUES RUNNING: %s", len(tts_queues))
+                logger.info("RTP QUEUES RUNNING: %s", len(ulaw_queues))
+                logger.info("STT WORKERS RUNNING: %s", len(stt_tasks))
+                logger.info("TTS WORKERS RUNNING: %s", len(tts_workers))
+                logger.info("RTP WORKERS RUNNING: %s", len(rtp_workers))
     except websockets.exceptions.ConnectionClosed:
         pass
     except Exception as e:
