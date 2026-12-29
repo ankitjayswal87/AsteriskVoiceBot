@@ -31,7 +31,6 @@ Here is the starting point of your call into Dialplan, the call enters into Stas
 
 ```
 exten => 1001,1,Answer()
-same => n,Set(TALK_DETECT(set)=700,128)
 same => n,Stasis(voicebot-app)
 same = n,Hangup()
 ```
