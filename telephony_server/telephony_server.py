@@ -17,6 +17,8 @@ from cachetools import TTLCache
 import config as cfg
 import numpy as np
 from silero_vad import load_silero_vad, VADIterator
+import torch
+torch.set_num_threads(1)
 import audioop
 import logging
 logging.basicConfig(
@@ -37,8 +39,18 @@ channel_playbacks = {}
 external_media_channels = {}
 bridges = {}
 
-import torch
-torch.set_num_threads(1)
+# Per-call VAD resources
+vad_audio_queues = {}
+vad_audio_tasks = {}
+call_vad_states = {}
+
+# Existing media forwarding queues
+rtp_audio_queues = {}
+rtp_audio_tasks = {}
+
+# Protect concurrent WebSocket sends
+ws_send_lock = asyncio.Lock()
+
 # Load ONNX model once globally (thread-safe for creating separate VADIterators)
 vad_model = load_silero_vad(onnx=True)
 CHUNK_SAMPLES = 256  # Required by Silero VAD for 8000 Hz (32ms)
@@ -60,6 +72,48 @@ call_vad_states: dict[str, dict] = {}
 #         "last_seen": 1734439800.14
 #     }
 # }
+
+def ensure_call_workers(key):
+
+    # Create VAD queue and worker
+    if key not in vad_audio_queues:
+
+        vad_audio_queues[key] = asyncio.Queue(maxsize=200)
+
+        vad_audio_tasks[key] = asyncio.create_task(
+            vad_worker(key)
+        )
+
+        logger.info("VAD QUEUE CREATED | %s", key)
+
+    # Create media queue and worker
+    if key not in rtp_audio_queues:
+
+        rtp_audio_queues[key] = asyncio.Queue(maxsize=100)
+
+        rtp_audio_tasks[key] = asyncio.create_task(
+            rtp_audio_worker(key)
+        )
+
+        logger.info("RTP MEDIA QUEUE CREATED | %s", key)
+
+async def rtp_audio_worker(key):
+    q = rtp_audio_queues[key]
+    while True:
+        payload = await q.get()
+        try:
+            if payload is None:
+                break
+
+            await process_stream_data(key, payload)
+
+        except Exception:
+            logger.exception(
+                "RTP AUDIO PROCESSING ERROR | %s", key
+            )
+
+        finally:
+            q.task_done()
 
 def get_or_create_vad_state(key: str) -> dict:
     if key not in call_vad_states:
@@ -86,6 +140,213 @@ def cleanup_stale_calls(max_idle_sec: float = 30.0):
     for k in stale_keys:
         del call_vad_states[k]
 
+async def cleanup_call_workers(key):
+
+    logger.info("CLEANING UP CALL WORKERS | %s", key)
+
+    # Stop VAD worker
+    if key in vad_audio_queues:
+
+        q = vad_audio_queues[key]
+
+        await q.put(None)
+
+        task = vad_audio_tasks.pop(key, None)
+
+        if task:
+            await task
+
+        vad_audio_queues.pop(key, None)
+
+    # Stop RTP media worker
+    if key in rtp_audio_queues:
+
+        q = rtp_audio_queues[key]
+
+        await q.put(None)
+
+        task = rtp_audio_tasks.pop(key, None)
+
+        if task:
+            await task
+
+        rtp_audio_queues.pop(key, None)
+
+    # Remove VAD state
+    call_vad_states.pop(key, None)
+
+    # Remove cached call information
+    cache.pop(key, None)
+
+    logger.info("CALL CLEANUP COMPLETED | %s", key)
+
+async def vad_worker(key):
+
+    q = vad_audio_queues[key]
+
+    state = get_or_create_vad_state(key)
+
+    logger.info("VAD WORKER STARTED | %s", key)
+
+    while True:
+
+        rtp_payload = await q.get()
+
+        try:
+
+            if rtp_payload is None:
+                break
+
+            state["last_seen"] = time.monotonic()
+
+            # ---------------------------------
+            # 1. Decode G.711 μ-law to PCM16
+            # ---------------------------------
+
+            pcm_bytes = audioop.ulaw2lin(rtp_payload, 2)
+
+            # PCM16 -> Float32 [-1.0, 1.0]
+
+            samples = (
+                np.frombuffer(pcm_bytes, dtype=np.int16)
+                .astype(np.float32) / 32768.0
+            )
+
+            # ---------------------------------
+            # 2. Append samples to VAD buffer
+            # ---------------------------------
+
+            state["buffer"] = np.concatenate(
+                (state["buffer"], samples)
+            )
+
+            # ---------------------------------
+            # 3. Process exact 256-sample chunks
+            # ---------------------------------
+
+            while len(state["buffer"]) >= CHUNK_SAMPLES:
+
+                chunk = state["buffer"][:CHUNK_SAMPLES]
+
+                state["buffer"] = state["buffer"][CHUNK_SAMPLES:]
+
+                # Silero expects a torch Tensor
+                audio_tensor = torch.from_numpy(
+                    chunk.copy()
+                )
+
+                speech_event = state["iterator"](
+                    audio_tensor,
+                    return_seconds=False
+                )
+
+                # ---------------------------------
+                # 4. Speech START detection
+                # ---------------------------------
+
+                if speech_event and "start" in speech_event:
+
+                    state["is_speaking"] = True
+
+                    logger.info(
+                        "HUMAN SPEECH STARTED | %s",
+                        key
+                    )
+
+                    external_media_port = key.split(":")[1]
+
+                    talk_start_event = {
+                        "event": "talk_start",
+                        "talk_start": {
+                            "accountSid": "1234",
+                            "streamSid": "",
+                            "callSid": "",
+                            "from": "",
+                            "to": "",
+                            "external_media_port": external_media_port
+                        },
+                        "streamSid": ""
+                    }
+
+                    await send_bot_event(talk_start_event)
+
+                # ---------------------------------
+                # 5. Speech END detection
+                # ---------------------------------
+
+                elif speech_event and "end" in speech_event:
+                    await time.sleep(0.5)
+
+                    state["is_speaking"] = False
+
+                    logger.info(
+                        "HUMAN SPEECH ENDED | %s",
+                        key
+                    )
+
+                    external_media_port = key.split(":")[1]
+
+                    talk_end_event = {
+                        "event": "talk_end",
+                        "talk_end": {
+                            "accountSid": "1234",
+                            "streamSid": "",
+                            "callSid": "",
+                            "from": "",
+                            "to": "",
+                            "external_media_port": external_media_port
+                        },
+                        "streamSid": ""
+                    }
+
+                    await send_bot_event(talk_end_event)
+
+            # ---------------------------------
+            # 6. Forward audio only during speech
+            # ---------------------------------
+
+            if state["is_speaking"]:
+
+                media_queue = rtp_audio_queues[key]
+
+                if not media_queue.full():
+
+                    media_queue.put_nowait(rtp_payload)
+
+                else:
+
+                    logger.warning(
+                        "MEDIA QUEUE FULL | %s",
+                        key
+                    )
+
+        except Exception:
+
+            logger.exception(
+                "VAD WORKER ERROR | %s",
+                key
+            )
+
+        finally:
+
+            q.task_done()
+
+    logger.info("VAD WORKER STOPPED | %s", key)
+        
+async def send_bot_event(event):
+    global ws_bot_client
+    async with ws_send_lock:
+        if ws_bot_client is None:
+            await connect_bot_websocket()
+
+        try:
+            await ws_bot_client.send(json.dumps(event))
+
+        except websockets.exceptions.ConnectionClosed:
+            logger.warning("BOT WEBSOCKET CLOSED | RECONNECTING")
+            await connect_bot_websocket()
+            await ws_bot_client.send(json.dumps(event))
+
 async def connect_bot_websocket():
     global ws_bot_client
     try:
@@ -111,64 +372,134 @@ async def listen_to_bot_message(websocket):
         print("Connection closed")
 
 # UDP RTP Server handler
+# async def udp_server(host=cfg.RTP_SERVER, port=cfg.RTP_PORT):
+#     loop = asyncio.get_running_loop()
+#     udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+#     udp.bind((host, port))
+#     udp.setblocking(False)
+
+#     logger.info("RTP MEDIA SERVER LISTENING ON | HOST:PORT %s:%s", host, port)
+
+#     while True:
+#         msg, rinfo = await loop.sock_recvfrom(udp, 2048)
+
+#         # Extract RTP payload (skip first 12 bytes)
+#         rtp_payload = msg[12:]
+
+#         # Create Redis key e.g port:15605
+#         key = "port:"+str(rinfo[1])
+        
+#         if key not in rtp_audio_queues:
+#             rtp_audio_queues[key] = asyncio.Queue(maxsize=100)
+#             rtp_audio_tasks[key] = asyncio.create_task(rtp_audio_worker(key))
+        
+#         state = get_or_create_vad_state(key)
+#         # 1. Decode 8000 Hz ulaw -> float32 [-1.0, 1.0]
+#         pcm_bytes = audioop.ulaw2lin(rtp_payload, 2)
+#         samples = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+#         state["buffer"] = np.concatenate((state["buffer"], samples))
+        
+#         # 2. Feed exact 256-sample chunks into this call's VADIterator
+#         while len(state["buffer"]) >= CHUNK_SAMPLES:
+#             chunk = state["buffer"][:CHUNK_SAMPLES]
+#             state["buffer"] = state["buffer"][CHUNK_SAMPLES:]
+
+#             speech_event = state["iterator"](chunk, return_seconds=False)
+#             if speech_event:
+#                 if "start" in speech_event:
+#                     state["is_speaking"] = True
+#                     logger.info("[%s] Human speech STARTED", key)
+#                     if ws_bot_client is None:
+#                         await connect_bot_websocket()
+#                     external_media_port = rinfo[1]
+#                     talk_start_event = {'event':'talk_start','talk_start':{'accountSid':'1234','streamSid':'','callSid':'','from':'','to':'','external_media_port':external_media_port},'streamSid':''}
+#                     try:
+#                         await ws_bot_client.send(json.dumps(talk_start_event))
+#                     except websockets.exceptions.ConnectionClosed:
+#                         await connect_bot_websocket()
+#                         await ws_bot_client.send(json.dumps(talk_start_event))
+
+#                 elif "end" in speech_event:
+#                     state["is_speaking"] = False
+#                     logger.info("[%s] Human speech ENDED", key)
+#                     if ws_bot_client is None:
+#                         await connect_bot_websocket()
+#                     external_media_port = rinfo[1]
+#                     talk_end_event = {'event':'talk_end','talk_end':{'accountSid':'1234','streamSid':'','callSid':'','from':'','to':'','external_media_port':external_media_port},'streamSid':''}
+#                     try:
+#                         await ws_bot_client.send(json.dumps(talk_end_event))
+#                     except websockets.exceptions.ConnectionClosed:
+#                         await connect_bot_websocket()
+#                         await ws_bot_client.send(json.dumps(talk_end_event))
+        
+#         if state["is_speaking"]:
+#             logger.info("SENDING RTP PAYLOAD: %s",key)
+#             #asyncio.create_task(process_stream_data(key,rtp_payload))
+#             q = rtp_audio_queues[key]
+#             if not q.full():
+#                 q.put_nowait(rtp_payload)
+#             else:
+#                 logger.warning("RTP QUEUE FULL | %s | size=%s",key,q.qsize())
+
 async def udp_server(host=cfg.RTP_SERVER, port=cfg.RTP_PORT):
+
     loop = asyncio.get_running_loop()
-    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+    udp = socket.socket(
+        socket.AF_INET,
+        socket.SOCK_DGRAM
+    )
+
     udp.bind((host, port))
     udp.setblocking(False)
 
-    logger.info("RTP MEDIA SERVER LISTENING ON | HOST:PORT %s:%s", host, port)
+    logger.info(
+        "RTP MEDIA SERVER LISTENING | %s:%s",
+        host,
+        port
+    )
 
     while True:
-        msg, rinfo = await loop.sock_recvfrom(udp, 2048)
 
-        # Extract RTP payload (skip first 12 bytes)
-        rtp_payload = msg[12:]
+        msg, rinfo = await loop.sock_recvfrom(
+            udp,
+            2048
+        )
 
-        # Create Redis key e.g port:15605
-        key = "port:"+str(rinfo[1])
-        state = get_or_create_vad_state(key)
-        # 1. Decode 8000 Hz ulaw -> float32 [-1.0, 1.0]
-        pcm_bytes = audioop.ulaw2lin(rtp_payload, 2)
-        samples = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
-        state["buffer"] = np.concatenate((state["buffer"], samples))
-        
-        # 2. Feed exact 256-sample chunks into this call's VADIterator
-        while len(state["buffer"]) >= CHUNK_SAMPLES:
-            chunk = state["buffer"][:CHUNK_SAMPLES]
-            state["buffer"] = state["buffer"][CHUNK_SAMPLES:]
+        try:
 
-            speech_event = state["iterator"](chunk, return_seconds=False)
-            if speech_event:
-                if "start" in speech_event:
-                    state["is_speaking"] = True
-                    logger.info("[%s] Human speech STARTED", key)
-                    if ws_bot_client is None:
-                        await connect_bot_websocket()
-                    external_media_port = rinfo[1]
-                    talk_start_event = {'event':'talk_start','talk_start':{'accountSid':'1234','streamSid':'','callSid':'','from':'','to':'','external_media_port':external_media_port},'streamSid':''}
-                    try:
-                        await ws_bot_client.send(json.dumps(talk_start_event))
-                    except websockets.exceptions.ConnectionClosed:
-                        await connect_bot_websocket()
-                        await ws_bot_client.send(json.dumps(talk_start_event))
+            # Skip RTP header (12 bytes)
+            rtp_payload = msg[12:]
 
-                elif "end" in speech_event:
-                    state["is_speaking"] = False
-                    logger.info("[%s] Human speech ENDED", key)
-                    if ws_bot_client is None:
-                        await connect_bot_websocket()
-                    external_media_port = rinfo[1]
-                    talk_end_event = {'event':'talk_end','talk_end':{'accountSid':'1234','streamSid':'','callSid':'','from':'','to':'','external_media_port':external_media_port},'streamSid':''}
-                    try:
-                        await ws_bot_client.send(json.dumps(talk_end_event))
-                    except websockets.exceptions.ConnectionClosed:
-                        await connect_bot_websocket()
-                        await ws_bot_client.send(json.dumps(talk_end_event))
-        
-        if state["is_speaking"]:
-            #logger.info("SENDING RTP PAYLOAD---")
-            asyncio.create_task(process_stream_data(key,rtp_payload))
+            if not rtp_payload:
+                continue
+
+            # Identify call
+            key = "port:" + str(rinfo[1])
+
+            # Create per-call workers
+            ensure_call_workers(key)
+
+            # Push raw μ-law RTP payload to VAD queue
+            q = vad_audio_queues[key]
+
+            if not q.full():
+
+                q.put_nowait(rtp_payload)
+
+            else:
+
+                logger.warning(
+                    "VAD QUEUE FULL | %s | size=%s",
+                    key,
+                    q.qsize()
+                )
+
+        except Exception:
+
+            logger.exception(
+                "UDP RTP RECEIVING ERROR"
+            )
 
 async def process_stream_data(key,rtp_payload):
     try:
@@ -312,6 +643,7 @@ async def ari_events(user,password,app):
                         await connect_bot_websocket()
                         await ws_bot_client.send(json.dumps(stop_event))
                     #cleanup_stale_calls()
+                    await cleanup_call_workers(external_media_port)
                     call_vad_states.pop(external_media_port, None)
                     logger.info("DELETED VAD STATES FOR: %s",external_media_port)
                     if os.path.exists("/tmp/"+call_id+".raw"):
