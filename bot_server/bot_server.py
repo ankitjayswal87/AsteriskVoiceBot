@@ -1,5 +1,6 @@
 import asyncio
 import socket
+import time
 #import subprocess
 import websockets
 import json
@@ -188,6 +189,7 @@ sarvam_client = AsyncSarvamAI(api_subscription_key=SARVAM_API_KEY)
 async def stt_worker(external_media_port, external_media_ip):
     if STT_ENGINE=="sarvam":
         queue = stt_queues[external_media_port]
+        #sarvam_client = AsyncSarvamAI(api_subscription_key=SARVAM_API_KEY)
         
         async with sarvam_client.speech_to_text_realtime_streaming.connect(
             model="saaras:v4",
@@ -307,9 +309,9 @@ async def stt_worker(external_media_port, external_media_ip):
                     async for event in conn:
         
                         if event.type == "conversation.item.input_audio_transcription.delta":
-                            logger.info("PARTIAL OPENAI: %s", event.delta)
+                            logger.info("PARTIAL OPENAI: %s %s", event.delta,external_media_port)
                         elif event.type == "conversation.item.input_audio_transcription.completed":
-                            logger.info("FINAL OPENAI: %s", event.transcript)
+                            logger.info("FINAL OPENAI: %s %s", event.transcript,external_media_port)
                             transcript = event.transcript
                             if isinstance(transcript, bytes):
                                 transcript = transcript.decode("utf-8")
@@ -332,30 +334,24 @@ async def stt_worker(external_media_port, external_media_ip):
                             break
         
                         await conn.input_audio_buffer.append(audio=base64.b64encode(audio).decode("ascii"))
+                        #logger.info("APPENDING AUDIO")
                         queue.task_done()
                 finally:
                     await conn.input_audio_buffer.commit()
+                    #logger.info("COMMITING AUDIO")
                     recv_task.cancel()
 
 def rtp_worker(external_media_port,external_media_ip):
     q = ulaw_queues[external_media_port]
-
-    streamer = library.RTPStreamer(
-        sock,
-        #"127.0.0.1",
-        external_media_ip,
-        external_media_port
-    )
+    streamer = library.RTPStreamer(sock,external_media_ip,external_media_port)
 
     while True:
         item = q.get()
-
         if item is None:
             logger.info("STOPPING RTP WORKER")
             break
 
         streamer.send_ulaw(item)
-
         q.task_done()
 
 def tts_worker(external_media_port,external_media_ip):
@@ -387,43 +383,25 @@ def tts_worker(external_media_port,external_media_ip):
         q.task_done()
         
 def ensure_rtp_worker(external_media_port,external_media_ip):
-
     if external_media_port not in ulaw_queues:
         ulaw_queues[external_media_port] = queue.Queue()
 
-    if (
-        external_media_port not in rtp_workers
-        or not rtp_workers[external_media_port].is_alive()
-    ):
-
-        worker = threading.Thread(
-            target=rtp_worker,
-            args=(external_media_port,external_media_ip,),
-            daemon=True,
-        )
-
+    if (external_media_port not in rtp_workers or not rtp_workers[external_media_port].is_alive()):
+        worker = threading.Thread(target=rtp_worker,args=(external_media_port,external_media_ip,),daemon=True,)
         worker.start()
-
         rtp_workers[external_media_port] = worker
         
 def ensure_tts_worker(external_media_port,external_media_ip):
     if external_media_port not in tts_queues:
         tts_queues[external_media_port] = queue.Queue()
 
-    if (
-        external_media_port not in tts_workers
-        or not tts_workers[external_media_port].is_alive()
-    ):
-        worker = threading.Thread(
-            target=tts_worker,
-            args=(external_media_port,external_media_ip,),
-            daemon=True,
-        )
+    if (external_media_port not in tts_workers or not tts_workers[external_media_port].is_alive()):
+        worker = threading.Thread(target=tts_worker,args=(external_media_port,external_media_ip,),daemon=True,)
         worker.start()
         tts_workers[external_media_port] = worker
 
 async def call_agent(query, external_media_port,external_media_ip):
-    ensure_tts_worker(external_media_port,external_media_ip)
+    #ensure_tts_worker(external_media_port,external_media_ip)
 
     buffer = ""
     call_id = user_details[external_media_port]["call_id"]
@@ -447,21 +425,18 @@ async def call_agent(query, external_media_port,external_media_ip):
 
         if event["event"] == "on_chat_model_stream":
             chunk = event["data"]["chunk"]
-            logger.info("LLM RESPONSE: %s",chunk.content)
-
             if chunk.content:
                 buffer += chunk.content
 
                 if len(buffer) > 70 or buffer.endswith((".", "!", "?")):
+                    logger.info("LLM RESPONSE: %s %s",buffer,external_media_port)
                     tts_queues[external_media_port].put(
                         (TTS_VOICE, buffer)
                     )
                     buffer = ""
 
     if buffer:
-        tts_queues[external_media_port].put(
-            (TTS_VOICE, buffer)
-        )
+        tts_queues[external_media_port].put((TTS_VOICE, buffer))
 
 def start_tts(voice, text_data, external_media_port,external_media_ip):
     event = tts_stop_events.setdefault(
@@ -477,8 +452,8 @@ def start_tts(voice, text_data, external_media_port,external_media_ip):
     
 def stop_tts(external_media_port):
     event = tts_stop_events.get(external_media_port)
-
     if event:
+        logger.info("SET EVENT FOR STOPPING TTS: %s",external_media_port)
         event.set()
 
     q = tts_queues.get(external_media_port)
@@ -511,17 +486,11 @@ def stop_tts(external_media_port):
 
 #TTS FUNCTION
 def text_to_speech(voice, text_data, external_media_port, external_media_ip, stop_event, language_code="gu-IN"):
-    ensure_rtp_worker(external_media_port, external_media_ip)
+    #ensure_rtp_worker(external_media_port, external_media_ip)
     
     if TTS_ENGINE=="sarvam":
-    
         url = "https://api.sarvam.ai/text-to-speech/stream"
-        
-        headers = {
-            "api-subscription-key": SARVAM_API_KEY,
-            "Content-Type": "application/json"
-        }
-
+        headers = {"api-subscription-key": SARVAM_API_KEY,"Content-Type": "application/json"}
         payload = {
             "text": text_data,
             "target_language_code": language_code, # Use "gu-IN" for Gujarati, "hi-IN" for Hindi
@@ -531,24 +500,14 @@ def text_to_speech(voice, text_data, external_media_port, external_media_ip, sto
             "speech_sample_rate": 8000,
             "enable_preprocessing": True           # Helps normalize numbers and currency
         }
-
         buffer = bytearray()
-
         try:
-            with requests.post(
-                url,
-                headers=headers,
-                json=payload,
-                stream=True,
-                timeout=(10, 60)
-            ) as response:
+            with requests.post(url,headers=headers,json=payload,stream=True,timeout=(10, 60)) as response:
 
                 response.raise_for_status()
-
                 for chunk in response.iter_content(chunk_size=320):
-
                     if stop_event.is_set():
-                        logger.info("STOPPING SARVAM TTS")
+                        logger.info("STOPPING SARVAM TTS: %s",external_media_port)
                         break
 
                     if not chunk:
@@ -559,6 +518,7 @@ def text_to_speech(voice, text_data, external_media_port, external_media_ip, sto
                     while len(buffer) >= 160:
 
                         if stop_event.is_set():
+                            logger.info("STOPPING SARVAM TTS: %s",external_media_port)
                             break
 
                         ulaw_packet = bytes(buffer[:160])
@@ -703,6 +663,9 @@ async def handle_voice_stream(websocket):
                 stt_queues[external_media_port] = asyncio.Queue()
                 #create STT worker channel wise
                 stt_tasks[external_media_port] = asyncio.create_task(stt_worker(external_media_port,external_media_ip))
+                # Initialize TTS
+                ensure_tts_worker(external_media_port, external_media_ip)
+
             elif event=='media':
                 call_id = message['media']['callSid']
                 payload = message['media']['payload']
@@ -711,11 +674,13 @@ async def handle_voice_stream(websocket):
                 if external_media_port in stt_queues:
                     #write audio on the STT queue for the channel(call)
                     await stt_queues[external_media_port].put(decoded_audio)
+                    #logger.info("MEDIA RECEIVED | call_id=%s | port=%s | bytes=%s | queue_size=%s",call_id,external_media_port,len(decoded_audio),stt_queues[external_media_port].qsize())
             elif event=='talk_start':
                 call_id = message['talk_start']['callSid']
                 external_media_port = int(message['talk_start']['external_media_port'])
                 #interrupt handling (when caller starts speaking - stopping Bot reply)
                 stop_tts(external_media_port)
+                logger.info("STOP TTS FUNCTION CALLED: %s",external_media_port)
             elif event=='talk_end':
                 call_id = message['talk_end']['callSid']
                 external_media_port = int(message['talk_end']['external_media_port'])
@@ -735,22 +700,22 @@ async def handle_voice_stream(websocket):
                 if external_media_port in tts_queues:
                     tts_queues[external_media_port].put(None)
                     
-                #removing queue element from dict
-                stt_queues.pop(external_media_port, None)
-                tts_queues.pop(external_media_port, None)
-                ulaw_queues.pop(external_media_port, None)
+                # #removing queue element from dict
+                # stt_queues.pop(external_media_port, None)
+                # tts_queues.pop(external_media_port, None)
+                # ulaw_queues.pop(external_media_port, None)
                 
-                #removing worker element from dict
-                stt_tasks.pop(external_media_port, None)
-                tts_workers.pop(external_media_port, None)
-                rtp_workers.pop(external_media_port, None)
+                # #removing worker element from dict
+                # stt_tasks.pop(external_media_port, None)
+                # tts_workers.pop(external_media_port, None)
+                # rtp_workers.pop(external_media_port, None)
 
-                logger.info("STT QUEUES RUNNING: %s", len(stt_queues))
-                logger.info("TTS QUEUES RUNNING: %s", len(tts_queues))
-                logger.info("RTP QUEUES RUNNING: %s", len(ulaw_queues))
-                logger.info("STT WORKERS RUNNING: %s", len(stt_tasks))
-                logger.info("TTS WORKERS RUNNING: %s", len(tts_workers))
-                logger.info("RTP WORKERS RUNNING: %s", len(rtp_workers))
+                # logger.info("STT QUEUES RUNNING: %s", len(stt_queues))
+                # logger.info("TTS QUEUES RUNNING: %s", len(tts_queues))
+                # logger.info("RTP QUEUES RUNNING: %s", len(ulaw_queues))
+                # logger.info("STT WORKERS RUNNING: %s", len(stt_tasks))
+                # logger.info("TTS WORKERS RUNNING: %s", len(tts_workers))
+                # logger.info("RTP WORKERS RUNNING: %s", len(rtp_workers))
     except websockets.exceptions.ConnectionClosed:
         pass
     except Exception as e:
